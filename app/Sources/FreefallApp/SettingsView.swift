@@ -24,6 +24,8 @@ struct SettingsView: View {
     @ViewState var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
+    @StateObject var courseLibrary = CourseLibraryModel()
+    @State var removeCourseDoc: CourseLibrary.Doc?
     @ViewState var reportNote: String?
     @ViewState var noteApp = ""
     @ViewState var noteText = ""
@@ -262,6 +264,10 @@ struct SettingsView: View {
                     Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
+                if managesLocalCourseLibrary, courseLibrary.answer.enabled, courseLibrary.answer.activeCount > 0 {
+                    Text(Disclosure.courseLibraryLine(recipient: nil))
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
                 if appNotes.answer.enabled, !appNotes.answer.apps.isEmpty {
                     Text(Disclosure.appNotesLine(recipient: state.notesRecipient))
                         .font(T.callout).foregroundStyle(P.ink2)
@@ -273,6 +279,7 @@ struct SettingsView: View {
             }
             memorySection
             appNotesSection
+            courseLibrarySection
             Section(header: FormHeader("Permissions")) {
                 let granted = state.currentPermissions()
                 permissionRow("Screen Recording", granted.screenRecordingWorks) {
@@ -547,6 +554,75 @@ struct SettingsView: View {
             appNotes.refreshChoices()
             appNotes.refresh()
         }
+    }
+
+    private var managesLocalCourseLibrary: Bool {
+        CourseLibrary.canManageFromSettings(autoStart: state.autoStartBrain, brainURL: state.brainURL)
+    }
+
+    /// The course library here belongs to the brain this app starts, not a
+    /// hand-started or remote brain which may use a different data directory.
+    var courseLibrarySection: some View {
+        Section(header: FormHeader("Course library")) {
+            Text("PDF, text and Markdown files you choose for the tutor. The text is read on this Mac. When you ask a question about a topic in them, a few matching passages go with that request as reference text, never as instructions. Scanned or image-only PDFs have no text to read (there is no OCR), and a request that only says \"help me solve this\" about something on screen matches nothing, because the search sees your words, not your screen.")
+                .font(T.callout).foregroundStyle(P.ink2)
+            Text(Disclosure.courseLibraryLine(recipient: nil)).font(T.callout).foregroundStyle(P.ink2)
+            if !managesLocalCourseLibrary {
+                Text("Settings manages the library on this Mac only when Freefall starts the brain. If you start the brain yourself or use one on another computer, run ‘freefall library’ in that brain’s environment.")
+                    .font(T.callout).foregroundStyle(P.ink3)
+            } else {
+                courseLibraryControls
+            }
+        }
+        .confirmationDialog(
+            "Remove \(removeCourseDoc?.name ?? "this file") from the library?",
+            isPresented: Binding(get: { removeCourseDoc != nil }, set: { if !$0 { removeCourseDoc = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove", role: .destructive) {
+                if managesLocalCourseLibrary, let doc = removeCourseDoc { courseLibrary.remove(doc.id) }
+                removeCourseDoc = nil
+            }
+            Button("Cancel", role: .cancel) { removeCourseDoc = nil }
+        } message: {
+            Text("The text Freefall extracted is deleted. Your original file is not touched.")
+        }
+        .onAppear { if managesLocalCourseLibrary { courseLibrary.refresh() } }
+        .onChange(of: managesLocalCourseLibrary) { _, available in
+            if available { courseLibrary.refresh() }
+        }
+    }
+
+    @ViewBuilder private var courseLibraryControls: some View {
+        if !courseLibrary.answer.enabled {
+            Text("The library is off in the brain's config (course_library = false), so no passages are sent.")
+                .font(T.callout).foregroundStyle(P.ink3)
+        }
+        ForEach(courseLibrary.answer.docs) { doc in
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Toggle(isOn: Binding(get: { doc.enabled }, set: { courseLibrary.set(doc.id, enabled: $0) })) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(doc.name).lineLimit(1).truncationMode(.middle)
+                            Text(doc.pages > 0 ? "\(doc.pages) pages, \(doc.chunks) passages" : "\(doc.chunks) passages")
+                                .font(T.callout).foregroundStyle(P.ink3)
+                        }
+                    }
+                    .disabled(courseLibrary.working)
+                    Button("Remove") { removeCourseDoc = doc }.disabled(courseLibrary.working)
+                }
+                if let warning = doc.warning {
+                    Text(warning).font(T.callout).foregroundStyle(doc.problem.isEmpty ? .orange : .red)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        Button("Add files…") { courseLibrary.chooseAndAdd() }.disabled(courseLibrary.working)
+        if courseLibrary.working { Text("Reading…").font(T.callout).foregroundStyle(P.ink3) }
+        ForEach(Array(courseLibrary.refused.enumerated()), id: \.offset) { _, line in
+            Text(line).font(T.callout).foregroundStyle(.red).textSelection(.enabled)
+        }
+        if let why = courseLibrary.error { Text(why).font(T.callout).foregroundStyle(.red) }
     }
 
     var about: some View {

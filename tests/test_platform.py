@@ -11,7 +11,7 @@ from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
 from freefall import instant, platforms
-from freefall.brain.prompt import SYSTEM_PROMPT, GUIDE_PROMPT, system_prompt
+from freefall.brain.prompt import GUIDE_PROMPT, SYSTEM_PROMPT, TEACHER_PRESET, system_prompt
 from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.safety.gate import SafetyGate
@@ -38,7 +38,7 @@ def test_pc_prompts_use_ctrl_shortcuts(platform):
 def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     mac = system_prompt(platform="macos")
     assert "operates a macOS computer" in mac and "cmd+l" in mac
-    assert system_prompt(guide=True, platform="macos") == GUIDE_PROMPT
+    assert system_prompt(guide=True, platform="macos") == GUIDE_PROMPT + TEACHER_PRESET
     with pytest.raises(ValueError):
         system_prompt(platform="amiga")
     # No platform named (older clients): the brain's own OS, as before.
@@ -46,7 +46,7 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     assert system_prompt() == mac
     monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="win32"))
     assert system_prompt() == system_prompt(platform="windows")
-    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"))
+    assert SYSTEM_PROMPT + TEACHER_PRESET in (mac, system_prompt(platform="windows"))
     # The norm1000 rewrite still applies on top.
     assert "0-1000 grid" in system_prompt("norm1000", platform="windows")
 

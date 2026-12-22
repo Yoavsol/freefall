@@ -4,9 +4,13 @@ This fork appends tutoring guidance in `src/freefall/brain/prompt.py`, inside `s
 
 The teacher is configured for linear algebra, discrete math, and introduction to computer science. It guides the learner step by step, uses hints and explanations, checks reasoning, and adapts to the learner. It can provide a full solution when asked.
 
+## Course library
+
+The optional [course library](docs/course-library.md) does not change this prompt. Matching passages from files you added arrive in the request, labelled as untrusted reference text.
+
 ## Updating the preset
 
-Edit the appended `prompt +=` instruction in `system_prompt`, then commit the change. Use the upstream README for building and running the source. A GitHub edit does not automatically update an already installed app.
+Edit the `TEACHER_PRESET` text in `src/freefall/brain/prompt.py`, then commit the change. Use the upstream README for building and running the source. A GitHub edit does not automatically update an already installed app.
 
 The installed macOS app was changed separately in its bundled `prompt.py` and restarted. Back up that file before editing it; restart Freefall after a local change. An app update or reinstall may replace the bundled edit.
 

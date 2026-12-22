@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import sys
 import time
@@ -399,6 +400,7 @@ class Brain:
         pointer=None,
         elements=None,
         app_notes=None,
+        course_library=None,
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
@@ -430,6 +432,19 @@ class Brain:
         self._target_pending = False
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
+        # The user's course library (course_library.CourseLibrary): the passages
+        # of its enabled documents that match the request, never file uploads;
+        # a short document's extracted text may fit in one passage. None = none sent.
+        self.course_library = course_library
+        # Earlier requests of this conversation, oldest first (the session
+        # fills it): only for choosing which course passages a vague follow-up
+        # ("explain that again") is about. Never sent anywhere by itself.
+        self.earlier_questions: list[str] = []
+        # Called with a plain sentence when the course library could not be
+        # used (the session turns it into an `error` event for the user).
+        self.on_course_problem = None
+        self._course_problem_told = ""
+        self._transcript_mark = 0  # utterances heard before this run began
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
@@ -1757,6 +1772,7 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        course_excerpts = await self._course_excerpts()
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1776,11 +1792,18 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            course_excerpts=course_excerpts,
         )
         context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        # Omit private hints, app notes and course excerpts from the logged input.
+        # Model replies are logged separately and can still quote their input.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{
+                **parts,
+                "hints": [h for h in self.hints if h not in self.private_hints],
+                "app_notes": None,
+                "course_excerpts": None,
+            }
         )
         self.feedback = []
         images = list(frames) + self.extra_images
@@ -2262,6 +2285,49 @@ class Brain:
             return None
         return bundles.pop() if len(bundles) == 1 and None not in bundles else None
 
+    def course_question(self) -> tuple[str, list[str]]:
+        """(the user's current question, the questions before it). The current
+        one is the last thing the user said during this run, else the task the
+        run started with: a follow-up spoken while the run goes on changes it."""
+        spoken = self.transcript[self._transcript_mark :]
+        if spoken:
+            return spoken[-1], [*self.earlier_questions, self.task, *spoken[:-1]]
+        return self.task, list(self.earlier_questions)
+
+    async def _course_excerpts(self) -> list[tuple[str, str]] | None:
+        """(label, text) of the course passages that match the user's current
+        question, or None. A library that cannot be used never fails the
+        request, but the user is told once, in plain words that name no file
+        content (an error type or a file name at most)."""
+        if self.course_library is None:
+            return None
+        problem = ""
+        found = []
+        try:
+            question, earlier = self.course_question()
+            # In a worker thread: the first search after a change reads and
+            # indexes the library (about 0.2 s at the size cap), and the event
+            # loop also carries capture, audio and the kill switch.
+            found, problem = await asyncio.to_thread(self.course_library.lookup_conversation, question, earlier)
+            # The user may have switched a document off or removed it while that
+            # ran: check again, now, just before the text goes into the request.
+            found = self.course_library.still_enabled(found)
+        except Exception as exc:
+            problem = f"The course library failed ({type(exc).__name__}), so no course excerpts were used."
+        if problem and problem != self._course_problem_told:
+            self._course_problem_told = problem
+            self.print(f"course library: {problem}")
+            if self.on_course_problem is not None:
+                try:
+                    told = self.on_course_problem(problem)
+                    if inspect.isawaitable(told):
+                        await told
+                except Exception:
+                    pass  # the notice is a courtesy; the request goes on
+        elif not problem:
+            self._course_problem_told = ""
+        return [(e.label, e.text) for e in found] or None
+
     def notes_app(self) -> str | None:
         """The app whose notes this turn may see (None: no notes)."""
         return self.frontmost_app()
@@ -2349,6 +2415,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._transcript_mark = len(self.transcript)
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:

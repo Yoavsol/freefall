@@ -1593,6 +1593,27 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    library = sub.add_parser(
+        "library", help="course library: documents the tutor may quote from (PDF, text, Markdown; stored locally)"
+    )
+    library.add_argument("--config", help="TOML config path")
+    library.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
+    lsub = library.add_subparsers(dest="library_cmd")
+    lsub.add_parser("list", help="show the documents (the default)")
+    la = lsub.add_parser("add", help="read files and add their text: freefall library add notes.pdf week1.md")
+    la.add_argument("paths", nargs="+", metavar="FILE")
+    for name, text in (
+        ("enable", "let the tutor use a document again"),
+        ("disable", "keep a document but stop using it"),
+        ("remove", "remove a document's stored text (the original file is not touched)"),
+    ):
+        lp = lsub.add_parser(name, help=text)
+        lp.add_argument("document", help="its id or file name (see: freefall library list)")
+    lsub.add_parser("clear", help="remove every document's stored text (original files are not touched)")
+    ls = lsub.add_parser("search", help="show the excerpts a request would send to the model")
+    ls.add_argument("query", nargs="+")
+    library.set_defaults(func=cmd_library)
     return p
 
 
@@ -1694,6 +1715,103 @@ def _notes_json(args, cfg, store) -> int:
         out.update(ok=False, error=out["error"] or str(exc))
     print(json.dumps(out, ensure_ascii=True))
     return 0 if out["ok"] else 1
+
+
+def _library_size(n: int) -> str:
+    return f"{n / 1048576:.1f} MB" if n >= 1048576 else f"{max(1, round(n / 1024))} KB"
+
+
+def cmd_library(args) -> int:
+    """freefall library: the user's course documents (course_library.py)."""
+    from . import course_library as cl
+
+    as_json = bool(getattr(args, "json", False))
+    out = {
+        "ok": True, "error": None, "enabled": True, "docs": [], "added": [], "errors": [], "excerpts": [],
+        "limits": {
+            "max_docs": cl.MAX_DOCS, "max_pdf_mb": cl.MAX_PDF_BYTES // 1048576, "max_text_mb": cl.MAX_TEXT_BYTES // 1048576,
+            "max_excerpts": cl.MAX_EXCERPTS, "max_excerpt_chars": cl.MAX_TOTAL_CHARS,
+        },
+    }  # fmt: skip
+    try:
+        cfg = _config_from_args(args)
+    except ConfigError as exc:
+        if not as_json:
+            raise
+        out.update(ok=False, error=f"The brain's config file has an error, so the course library cannot be read or changed until it is fixed: {exc}")
+        print(json.dumps(out, ensure_ascii=True))
+        return 2
+    out["enabled"] = bool(cfg.course_library)
+    lib = cl.CourseLibrary.in_data_dir(cfg.data_dir)
+    cmd = args.library_cmd or "list"
+    failed: list[dict] = []
+    try:
+        match cmd:
+            case "add":
+                added, failed = lib.add_many(args.paths)
+                out["added"] = [d.id for d in added]
+                if not as_json:
+                    for d in added:
+                        what = f"{d.pages} pages, " if d.pages else ""
+                        print(f"added {d.name} ({d.id}): {what}{d.chunks} passages")
+            case "enable" | "disable":
+                doc = lib.set_enabled(args.document, cmd == "enable")
+                if not as_json:
+                    print(f"{cmd}d {doc.name} ({doc.id})")
+            case "remove":
+                doc = lib.remove(args.document)
+                if not as_json:
+                    print(f"removed {doc.name} ({doc.id}) from the library; the original file was not touched")
+            case "clear":
+                lib.clear()
+                if not as_json:
+                    print("removed every document from the library; original files were not touched")
+            case "search":
+                query = " ".join(args.query)
+                found = lib.search(query)
+                out["excerpts"] = [
+                    {"doc": e.doc, "id": e.doc_id, "where": e.locator, "text": e.text, "score": e.score} for e in found
+                ]
+                if not as_json:
+                    if not found:
+                        print("no excerpt matches: nothing from the library would be sent with this request")
+                    for e in found:
+                        print(f"[{e.label}] (score {e.score})\n{e.text}\n")
+                    if found and not cfg.course_library:
+                        print("note: course_library is off in the config, so none of this is sent")
+        docs = lib.docs()
+        out["docs"] = [d.to_json() for d in docs]
+    except cl.CourseLibraryError as exc:
+        out.update(ok=False, error=str(exc))
+        try:
+            out["docs"] = [d.to_json() for d in lib.docs()]
+        except cl.CourseLibraryError:
+            pass
+    if failed:
+        out["errors"] = failed
+        out.update(ok=False, error=out["error"] or f"{failed[0]['name']}: {failed[0]['error']}")
+    if as_json:
+        print(json.dumps(out, ensure_ascii=True))
+        return 0 if out["ok"] else 1
+    for item in failed:
+        print(f"error: {item['name']}: {item['error']}", file=sys.stderr)
+    if out["error"] and not failed:
+        print(f"error: {out['error']}", file=sys.stderr)
+    if cmd == "list":
+        if not out["docs"]:
+            print("no course documents yet: freefall library add <file.pdf|file.txt|file.md>")
+        for d in out["docs"]:
+            state = "on " if d["enabled"] else "off"
+            detail = f"{d['pages']} pages, " if d["pages"] else ""
+            note = f"  !! {d['problem']}" if d["problem"] else ""
+            print(f"{d['id']}  {state}  {d['kind']:<8} {detail}{d['chunks']} passages, {_library_size(d['size'])}  {d['name']}{note}")
+        print(
+            f"(up to {cl.MAX_DOCS} documents; PDF, .txt and .md; stored as text in {lib.path}; "
+            f"at most {cl.MAX_EXCERPTS} excerpts of {cl.MAX_TOTAL_CHARS} characters go with a request)"
+        )
+        if not cfg.course_library:
+            print("note: course_library is off in the config, so nothing is sent to the model")
+    return 0 if out["ok"] else 2
 
 
 def serve_notes(cfg: Config) -> list[str]:

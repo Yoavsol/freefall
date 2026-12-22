@@ -13,7 +13,14 @@ from contextlib import asynccontextmanager
 import pytest
 
 from freefall import draw
-from freefall.brain.prompt import DRAW_SECTION, DRAW_VISIBLE_NOTE, GUIDE_PROMPT, GUIDE_PROMPT_V1, system_prompt
+from freefall.brain.prompt import (
+    DRAW_SECTION,
+    DRAW_VISIBLE_NOTE,
+    GUIDE_PROMPT,
+    GUIDE_PROMPT_V1,
+    TEACHER_PRESET,
+    system_prompt,
+)
 from freefall.commands import (
     ELEMENT_REF_VERBS,
     GUIDE_VERBS,
@@ -283,8 +290,9 @@ def test_prompts_offer_drawing_only_to_clients_that_draw():
     assert DRAW_SECTION in system_prompt() and DRAW_SECTION not in system_prompt(draw=False)
     # The Mac wording: the guide prompts name the client's OS (None: the brain's own).
     guide = system_prompt(guide=True, platform="macos")
-    assert guide == GUIDE_PROMPT and 'answer "text"' in guide and "Start with answer" in guide
-    assert system_prompt(guide=True, draw=False, platform="macos") == GUIDE_PROMPT_V1
+    assert guide == GUIDE_PROMPT + TEACHER_PRESET
+    assert 'answer "text"' in guide and "Start with answer" in guide
+    assert system_prompt(guide=True, draw=False, platform="macos") == GUIDE_PROMPT_V1 + TEACHER_PRESET
     assert DRAW_VISIBLE_NOTE in system_prompt(draw_visible=True) and DRAW_VISIBLE_NOTE not in system_prompt()
     assert DRAW_VISIBLE_NOTE not in system_prompt(draw=False, draw_visible=True)
     assert "box #N" in system_prompt(guide=True, elements=True) and "box #N" not in system_prompt(

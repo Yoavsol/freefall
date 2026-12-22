@@ -17,6 +17,7 @@ from PIL import Image
 
 from .. import draw, instant
 from ..app_notes import AppNotes
+from ..course_library import CourseLibrary
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -52,6 +53,7 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
+FOLLOW_UP_WINDOW_S = 900  # a question older than this is not what "explain that again" is about
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -372,6 +374,12 @@ class Session:
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        # (brain time, mode, request) of the user's last requests, in this session
+        # only, under the rules of `history`: none while Memory is off (Guide
+        # keeps its questions in guide_history anyway), none from another mode,
+        # none older than FOLLOW_UP_WINDOW_S. It only lets a vague follow-up
+        # ("why?") pick course passages; it is never sent anywhere itself.
+        self.recent_questions: list[tuple[float, str, str]] = []
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
@@ -857,6 +865,7 @@ class Session:
                 self.memory = text.strip()
                 if not self.memory:  # Memory turned off or cleared: forget the earlier tasks too
                     self._history.clear()
+                    self.recent_questions.clear()
             case "answer.insert":
                 await self.insert_answer(d.get("text"))
             case "draw.event":
@@ -1007,6 +1016,11 @@ class Session:
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
+            course_library=(
+                CourseLibrary.in_data_dir(cfg.data_dir)
+                if getattr(cfg, "course_library", True) and getattr(cfg, "data_dir", "")
+                else None
+            ),
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
@@ -1049,6 +1063,9 @@ class Session:
             hint = history_hint(earlier)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
+        if planning:
+            b.earlier_questions = self.follow_up_questions()
+            b.on_course_problem = self.course_problem
         if guide and self.guide_history:
             b.hints.append(
                 "Earlier in this conversation (oldest first):\n"
@@ -1224,8 +1241,42 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
+    def follow_up_questions(self):
+        """The user's earlier requests that may lend a subject to a vague
+        follow-up: the rules of `history`. With Memory off there are none
+        (Guide aside: it keeps its questions for the session in guide_history,
+        and sends them to the model as context, whatever Memory says); a request
+        from another mode or older than FOLLOW_UP_WINDOW_S is dropped for good."""
+        if not self.memory and self.mode != "guide":
+            self.recent_questions.clear()
+            return []
+        now = self.clock.now()
+        self.recent_questions = [
+            r for r in self.recent_questions if r[1] == self.mode and now - r[0] <= FOLLOW_UP_WINDOW_S
+        ]
+        return [q for _, _, q in self.recent_questions]
+
+    def remember_question(self, t):
+        """Keep a request the user started, for follow_up_questions. A task a
+        model, a routine or another app wrote is not the user's question, so it
+        neither lends a subject nor ends one."""
+        if t.id not in self.user_tasks:
+            return
+        self.follow_up_questions()  # expire first, and forget everything while Memory is off
+        if not self.memory and self.mode != "guide":
+            return
+        self.recent_questions.append((self.clock.now(), self.mode, t.title[:300]))
+        del self.recent_questions[:-6]
+
+    async def course_problem(self, message):
+        """The course library could not be used for a request: tell the user
+        (a plain sentence, no file content). The request itself goes on."""
+        await self.emit("error", code="course_library", message=message[:300])
+
     async def plan(self, b, t, routine=None):
         candidate = None
+        if routine is None:  # after the brain was built, so a request is never "earlier" to itself
+            self.remember_question(t)
         try:
             await self.publish_tasks()
             await self.label("Thinking")

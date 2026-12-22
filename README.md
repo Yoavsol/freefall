@@ -234,6 +234,14 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
+The course library gives the tutor your own PDF, text and Markdown files. The brain extracts and stores only the text in its local data directory; it never copies or uploads the original. A matching tutoring request can include up to four passages (about 3,000 characters in all) as reference text, including all the text of a short document. In the app, when Freefall starts the brain: Settings > Privacy > Course library. Set `course_library = false` in the brain’s config to stop sending passages. See [course-library usage, privacy and limits](docs/course-library.md).
+
+```bash
+freefall library add week1.pdf notes.md       # a refused file says why (unsupported, unreadable, image-only)
+freefall library                              # list; also: enable | disable | remove | clear
+freefall library search "eigenvalue of a matrix"   # see what would be sent, without sending it
+```
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
@@ -507,7 +515,7 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 
 | Who gets it | What | How often |
 |---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
+| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use, a few matching passages from your course files when your request is about them | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |

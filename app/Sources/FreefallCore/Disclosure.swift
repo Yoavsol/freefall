@@ -257,6 +257,12 @@ public enum Disclosure {
         return "Notes for one app go to \(recipient) with requests while that app is the one Freefall works in or the one in front."
     }
 
+    /// The course library (Settings > Privacy): files stay on this Mac; only matching passages go with a tutoring request.
+    public static func courseLibraryLine(recipient: String?) -> String {
+        let destination = recipient.map { "go to \($0)" } ?? "go to the model the brain uses, which may run elsewhere"
+        return "Original course files stay where you added them. Matching text (up to about 3,000 characters) can \(destination) with your question as reference material. A short file may fit in one passage."
+    }
+
     /// Memory (Settings > Privacy), when the model is remote.
     public static let memorySent = "Memory is on: your requests also carry a short list of your recent tasks and stated preferences, kept only on this Mac in ~/.freefall."
     /// Memory with a model on this Mac: nothing leaves it.

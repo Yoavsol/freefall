@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .app_notes import FILE_NAME as NOTES_FILE
+from .course_library import DIR_NAME as COURSE_DIR
 
 TASKS_FILE = "tasks.sqlite"
 CATALOG_DIR = "catalog"
@@ -150,6 +151,10 @@ def stores(data_dir: str | Path) -> list[Store]:
     notes = folder / NOTES_FILE
     if notes.exists():
         out.append(Store(NOTES_FILE, "per-app notes", _tree_size(notes), _notes_problem(notes)))
+    course = folder / COURSE_DIR
+    if course.is_dir():
+        docs = len([p for p in course.glob("*.json") if p.name != "index.json"])
+        out.append(Store(COURSE_DIR + "/", f"{docs} course document(s), extracted text only", _tree_size(course)))
     tasks = folder / TASKS_FILE
     if tasks.exists():
         out.append(Store(TASKS_FILE, "tasks, notes and history", _tree_size(tasks), _tasks_problem(tasks)))
