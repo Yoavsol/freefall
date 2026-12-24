@@ -1016,9 +1016,9 @@ class Session:
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
-            course_library=(
+            course_library=(  # Guide only: file text never reaches a mode that clicks or types
                 CourseLibrary.in_data_dir(cfg.data_dir)
-                if getattr(cfg, "course_library", True) and getattr(cfg, "data_dir", "")
+                if guide and getattr(cfg, "course_library", True) and getattr(cfg, "data_dir", "")
                 else None
             ),
             telemetry=self.telemetry,

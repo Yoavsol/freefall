@@ -297,8 +297,8 @@ class Config:
     # client can turn them off per session (session.create `app_notes: false`).
     app_notes: bool = True
     # Course library (data_dir/course-library/, `freefall library`): the few
-    # passages of the documents the user switched on that match a request go
-    # into it, never whole files. False: never sent.
+    # passages of the documents the user switched on that match a Guide
+    # request go into it, never whole files. False: never sent.
     course_library: bool = True
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})

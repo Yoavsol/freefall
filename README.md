@@ -234,7 +234,7 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
-The course library gives the tutor your own PDF, text and Markdown files. The brain extracts and stores only the text in its local data directory; it never copies or uploads the original. A matching tutoring request can include up to four passages (about 3,000 characters in all) as reference text, including all the text of a short document. In the app, when Freefall starts the brain: Settings > Privacy > Course library. Set `course_library = false` in the brain’s config to stop sending passages. See [course-library usage, privacy and limits](docs/course-library.md).
+The course library gives the tutor your own PDF, text and Markdown files. The brain extracts and stores only the text in its local data directory; it never copies or uploads the original. In Guide mode only, a matching request can include up to four passages (about 3,000 characters in all) as reference text, including all the text of a short document. In the app, when Freefall starts the brain: Settings > Privacy > Course library. Set `course_library = false` in the brain’s config to stop sending passages. See [course-library usage, privacy and limits](docs/course-library.md).
 
 ```bash
 freefall library add week1.pdf notes.md       # a refused file says why (unsupported, unreadable, image-only)

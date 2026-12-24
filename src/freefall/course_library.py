@@ -4,8 +4,8 @@ The user adds PDF, text and Markdown files from their own disk. Freefall reads
 them here, on this computer, and keeps only the extracted text (split into
 short passages) in the data folder (~/.freefall/course-library/, owner-only).
 The original file is never copied, moved, changed or deleted, and no file is
-ever sent anywhere. When the user asks for something, the few passages that
-match the request best are put into that request, and nothing else: at most
+ever sent anywhere. In Guide mode, the few passages that match the user's
+request best are put into that request, and nothing else: at most
 MAX_EXCERPTS passages and MAX_TOTAL_CHARS characters, and none at all when
 nothing matches well enough or every document is switched off.
 
@@ -111,6 +111,13 @@ _GENERIC = frozenset(
     isn wasn won couldn wouldn shouldn come really mean means work works working true false hold holds sense reason
     פתור תפתור לפתור פתרון תרגיל שאלה בעיה תשובה שיעורי בית שוב עוד דוגמה צעד הבנתי מבין מבינה תבדוק""".split()
 )
+# What a request about an app asks for ("open Safari", "add a filter"). Course
+# text holds these words too ("open set"), so one on its own is no match.
+_APP_VERBS = frozenset(
+    """add change choose click close copy create delete drag edit enter export find hide insert move name open paste
+    pick press print put remove rename run save scroll search select send set share sort start stop switch turn type
+    use view write""".split()
+)
 # Words that point back at the conversation ("explain that again"), as against
 # "this", which points at the screen and so never inherits an earlier topic.
 _BACK = frozenset(
@@ -176,9 +183,12 @@ def concepts(text: str) -> list[frozenset[str]]:
     but name no subject ("solve", "problem", "again", "פתור") count for nothing.
     The matcher's threshold counts these, never the forms."""
     groups: list[set[str]] = []
+    before = ""
     for w in _words(text):
         v = _variants(w)
-        if v is None or any(f in _GENERIC for f in v):
+        noun = w == "mean" and before in ("a", "the")  # "explain the mean", not "what does it mean"
+        before = w
+        if v is None or (not noun and any(f in _GENERIC for f in v)):
             continue
         group = set(v)
         for other in [g for g in groups if g & group]:
@@ -935,7 +945,7 @@ _HEBREW_RUN = re.compile("[\u05d0-\u05ea]+")
 _NOT_HEBREW_RUN = re.compile(r"[^\u0590-\u05ff]+")
 _FINAL_LETTERS = "\u05da\u05dd\u05df\u05e3\u05e5"  # ך ם ן ף ץ: only ever at the end of a word
 _HE_COMMON = frozenset("של את על עם הוא היא כי אם זה הם גם או מה".split())
-_HE_COMMON_REVERSED = frozenset(w[::-1] for w in _HE_COMMON)
+_HE_COMMON_REVERSED = frozenset(w[::-1] for w in _HE_COMMON) - {"תא"}  # also a word of its own: "cell"
 _MIRROR = str.maketrans("()[]{}<>", ")(][}{><")
 
 
@@ -1524,10 +1534,12 @@ class CourseLibrary:
         most max_excerpts (never more than MAX_EXCERPTS), MAX_PER_DOC from one
         document, MAX_TOTAL_CHARS in all. Empty when nothing matches well.
 
-        A request with two or more distinct concepts needs a passage that holds
-        at least two of them, and a concept found in more than half of a large
-        library counts for nothing while a more specific one is asked for, so "open Safari" does not pull in a
-        passage that merely says "open". A request that names no subject
+        A request with two or more concepts that the library holds needs a
+        passage with at least two of them; words no document holds ("teach",
+        "quiz") are not held against it. A concept found in more than half of a
+        large library counts for nothing while a more specific one is asked
+        for, and an app verb is no match on its own, so "open Safari" does not
+        pull in a passage that merely says "open". A request that names no subject
         ("help me solve this") has nothing to match and gets nothing. Never
         raises: a broken library means no excerpts, not a failed request, and
         `problem` says why so the caller can tell the user. Safe to call from
@@ -1570,7 +1582,9 @@ class CourseLibrary:
         specific = [i for i in range(len(q)) if i not in common]
         if any(df[i] for i in specific):
             # Concepts found in most passages are set aside; what is asked for is counted among the rest.
-            usable, need = [i for i in specific if df[i]], min(2, len(specific))
+            usable = [i for i in specific if df[i]]
+            lone_verb = len(usable) == 1 < len(q) and q[usable[0]] & _APP_VERBS
+            need = 2 if lone_verb else min(2, len(usable))
         else:
             # Nothing specific was asked about (or nothing specific is in the library): the common
             # concepts are all there is ("matrix" in a library about matrices), and still need

@@ -307,6 +307,34 @@ def test_requests_the_library_cannot_help_with_get_nothing(course, request_text)
     assert course.search(request_text) == []
 
 
+@pytest.mark.parametrize(
+    ("question", "doc"),
+    [
+        ("Teach me eigenvalues", "linear.md"),
+        ("What is an eigenvalue in simple words?", "linear.md"),
+        ("quiz me on induction", "discrete.txt"),
+        ("תלמד אותי מה זה eigenvalue", "linear.md"),
+    ],
+)
+def test_words_no_document_holds_do_not_hide_the_one_that_is_there(course, question, doc):
+    assert [e.doc for e in course.search(question)] == [doc]
+
+
+@pytest.mark.parametrize("request_text", ["open Safari", "how do I open Safari?", "How do I add a filter in this spreadsheet?"])
+def test_an_app_verb_alone_is_no_match(lib, files, request_text):
+    lib.add(write(files, "topology.txt", "A set is open if every point has a ball around it. Add a point and it may stop being open."))
+    assert lib.search(request_text) == []
+    assert lib.search("what is an open set?")  # two of its words: the subject this time
+
+
+def test_the_mean_is_a_subject_but_what_does_it_mean_is_not(lib, files):
+    lib.add(write(files, "stats.txt", "The mean of a sample is the sum of its values divided by their number."))
+    lib.add(write(files, "eigen.txt", EIGEN))
+    assert [e.doc for e in lib.search("explain the mean")] == ["stats.txt"]
+    assert [e.doc for e in lib.search("what does eigenvalue mean?")] == ["eigen.txt"]
+    assert cl.concepts("what do you mean?") == []
+
+
 def test_a_word_in_most_of_a_large_library_does_not_pick_a_passage(lib, files):
     for i in range(12):
         lib.add(write(files, f"f{i}.txt", f"The matrix number {i} is unique{i * 31} and so is its inverse."))
@@ -593,20 +621,23 @@ def test_a_working_folder_config_cannot_turn_the_library_back_on(tmp_path, monke
 
 
 # ------------------------------------------------------ session and doctor
-def test_the_session_brain_gets_the_library_unless_the_config_turns_it_off(tmp_path):
+def test_only_guide_mode_gets_the_library_unless_the_config_turns_it_off(tmp_path):
     pytest.importorskip("websockets")
     from freefall.config import Config
     from freefall.server.session import Session
 
-    def brain_of(**cfg):
+    def library_in(mode, **cfg):
         s = Session(Config(provider="fake:demo", decider="fake", data_dir=str(tmp_path / "data"), **cfg))
+        s.mode = mode
         try:
             return s.brain().course_library
         finally:
             s.tasks.close()
 
-    assert brain_of().path == tmp_path / "data" / "course-library"
-    assert brain_of(course_library=False) is None
+    assert library_in("guide").path == tmp_path / "data" / "course-library"
+    assert library_in("guide", course_library=False) is None
+    for mode in ("dry-run", "background", "drive"):  # a mode that clicks and types never sees file text
+        assert library_in(mode) is None, mode
 
 
 def test_doctor_lists_the_library_folder_with_its_size(lib, files):
@@ -725,6 +756,12 @@ def test_positioned_text_objects_do_not_join_unrelated_lines(tmp_path):
 def test_logical_hebrew_and_formulas_are_left_as_they_are(tmp_path):
     ex = read_pdf(text_pdf([[HE_LOGICAL, "הפונקציה f(x) = x^2 גזירה", "x^2 + y^2 = r^2"]]), tmp_path)
     assert page_lines(ex) == [[HE_LOGICAL, "הפונקציה f(x) = x^2 גזירה", "x^2 + y^2 = r^2"]] and ex.notes == []
+
+
+def test_a_line_about_a_cell_is_not_taken_for_a_reversed_one(tmp_path):
+    lines = ["גודל תא קבוע", "לכל תא יש כתובת"]  # "תא" (cell) is "את" backwards
+    ex = read_pdf(text_pdf([lines]), tmp_path)
+    assert page_lines(ex) == [lines] and ex.notes == []
 
 
 def test_visual_hebrew_is_put_back_and_the_note_calls_it_a_guess(tmp_path):

@@ -25,7 +25,7 @@ struct SettingsView: View {
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
     @StateObject var courseLibrary = CourseLibraryModel()
-    @State var removeCourseDoc: CourseLibrary.Doc?
+    @ViewState var removeCourseDoc: CourseLibrary.Doc?
     @ViewState var reportNote: String?
     @ViewState var noteApp = ""
     @ViewState var noteText = ""
@@ -564,7 +564,7 @@ struct SettingsView: View {
     /// hand-started or remote brain which may use a different data directory.
     var courseLibrarySection: some View {
         Section(header: FormHeader("Course library")) {
-            Text("PDF, text and Markdown files you choose for the tutor. The text is read on this Mac. When you ask a question about a topic in them, a few matching passages go with that request as reference text, never as instructions. Scanned or image-only PDFs have no text to read (there is no OCR), and a request that only says \"help me solve this\" about something on screen matches nothing, because the search sees your words, not your screen.")
+            Text("PDF, text and Markdown files you choose for the tutor. The text is read on this Mac. When you ask about a topic in them in Guide mode, a few matching passages go with that request as reference text, never as instructions. Scanned or image-only PDFs have no text to read (there is no OCR), and a request that only says \"help me solve this\" about something on screen matches nothing, because the search sees your words, not your screen.")
                 .font(T.callout).foregroundStyle(P.ink2)
             Text(Disclosure.courseLibraryLine(recipient: nil)).font(T.callout).foregroundStyle(P.ink2)
             if !managesLocalCourseLibrary {

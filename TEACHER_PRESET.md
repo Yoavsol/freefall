@@ -6,7 +6,7 @@ The teacher is configured for linear algebra, discrete math, and introduction to
 
 ## Course library
 
-The optional [course library](docs/course-library.md) does not change this prompt. Matching passages from files you added arrive in the request, labelled as untrusted reference text.
+The optional [course library](docs/course-library.md) does not change this prompt. In Guide mode, matching passages from files you added arrive in the request, labelled as untrusted reference text.
 
 ## Updating the preset
 

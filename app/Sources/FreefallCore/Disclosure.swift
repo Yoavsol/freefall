@@ -257,10 +257,10 @@ public enum Disclosure {
         return "Notes for one app go to \(recipient) with requests while that app is the one Freefall works in or the one in front."
     }
 
-    /// The course library (Settings > Privacy): files stay on this Mac; only matching passages go with a tutoring request.
+    /// The course library (Settings > Privacy): files stay on this Mac; only matching passages go with a Guide request.
     public static func courseLibraryLine(recipient: String?) -> String {
         let destination = recipient.map { "go to \($0)" } ?? "go to the model the brain uses, which may run elsewhere"
-        return "Original course files stay where you added them. Matching text (up to about 3,000 characters) can \(destination) with your question as reference material. A short file may fit in one passage."
+        return "Original course files stay where you added them. In Guide mode, matching text (up to about 3,000 characters) can \(destination) with your question as reference material. A short file may fit in one passage."
     }
 
     /// Memory (Settings > Privacy), when the model is remote.
