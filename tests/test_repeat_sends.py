@@ -548,7 +548,13 @@ def test_the_first_send_of_a_mail_is_not_a_second_one(app, field, line):
         ("Mail", "Message Body", "press cmd+shift+d"),
         ("Mail", "Message Body", "press cmd+return"),
         ("Mail", "Message Body", "hold cmd\npress return\nrelease cmd"),
+        ("Mail", "Message Body", "press rightcmd+return"),
+        ("Mail", "Message Body", "press rightctrl+enter"),
+        ("Mail", "Message Body", "hold rightcmd\npress return\nrelease rightcmd"),
         ("Mail", "Message Body", "click 100 100"),
+        ("Gmail", "Message Sam", "press return"),
+        ("Outlook", "Type a message", "press return"),
+        ("Spark", "Write a comment", "press return"),
         ("Google Chrome", "Message Body", "press cmd+return"),
         ("Google Chrome", "Message Body Shop", "press return"),  # a chat with a shop, not a mail
     ],
@@ -560,6 +566,45 @@ def test_a_second_send_still_asks_however_it_is_sent(app, field, send):
     brain._hit = lambda x, y: SEND
     asyncio.run(brain.run("email Sam that it works"))
     assert len(asked) == 1 and "sends again" in asked[0][1]
+
+
+def test_tab_to_an_unknown_send_button_in_mail_asks_before_the_second_return():
+    # Tab leaves the body. The planner cannot name the next control.
+    turn = 'click 100 100\ntype "{msg}"\npress tab\npress return\n'
+    brain, backend, asked, _ = _brain([turn.format(msg="hi"), turn.format(msg="hi again")], max_turns=2)
+    brain.frontmost_app = lambda: "Mail"
+    brain._hit = lambda x, y: {"role": "AXTextArea", "title": "Message Body"}
+    asyncio.run(brain.run("email Sam"))
+    assert [line for line, _ in asked] == ["press return"] and "sends again" in asked[0][1]
+    assert _returns(backend) == 1
+
+
+def test_tab_to_send_an_existing_draft_without_typing():
+    brain, backend, asked, _ = _brain(["press tab\npress return\n", "click 100 100\n"], max_turns=2)
+    brain.frontmost_app = lambda: "Mail"
+    brain._hit = lambda x, y: SEND
+    asyncio.run(brain.run("send the draft"))
+    assert _returns(backend) == 1
+    assert [line for line, _ in asked] == ["click 100 100"] and "sends again" in asked[0][1]
+
+
+@pytest.mark.parametrize(
+    "target, repeats",
+    [
+        ({"role": "AXButton"}, True),
+        ({"role": "AXTextArea", "title": "Message Body"}, False),
+        ({"role": "AXTextField", "title": "To:"}, False),
+        ({"role": "AXButton", "title": "Cancel"}, False),
+    ],
+)
+def test_return_after_tab_uses_the_next_turn_focus_report(target, repeats):
+    brain, backend, asked, _ = _brain(['type "Sam"\npress tab\n', "press return\n", "click 100 100\n"])
+    brain.frontmost_app = lambda: "Mail"
+    brain.client_focus = lambda: target
+    brain._hit = lambda x, y: SEND
+    asyncio.run(brain.run("email Sam"))
+    assert _returns(backend) == 1
+    assert [line for line, _ in asked] == (["click 100 100"] if repeats else [])
 
 
 def test_the_send_shortcut_of_mail_sends_nothing_in_another_app():

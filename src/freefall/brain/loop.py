@@ -375,9 +375,8 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
 # message (Message, Reply, Compose, Comment, Post): Return in Numbers, a
 # terminal, a code editor or a form moves on and sends nothing. The chat
 # context also counts a click on an unknown or unnamed element after typing.
-# A mail goes out with Send or a send shortcut: a plain Return in a mail app,
-# or in a mail's recipients or body in a browser (by the whole name: a chat's
-# "Message Body Shop" is a composer), takes a suggestion or starts a new line.
+# A plain Return in a mail's recipients or body takes a suggestion or starts
+# a new line. Match the whole name: a chat's "Message Body Shop" is a composer.
 MAIL_APPS = re.compile(r"mail|outlook|thunderbird|spark|superhuman|mimestream", re.IGNORECASE)
 MAIL_FIELD = re.compile(r"(?:to|cc|bcc):?(?: recipients)?|message body(?:,.*)?", re.IGNORECASE)
 CHAT_APPS = re.compile(
@@ -736,6 +735,7 @@ class Brain:
         self._sent: list[tuple[int, tuple[str, str, str]]] = []
         self._typed = ""  # text typed since the last Return or send
         self._typed_since_click = ""  # text typed, outside a known search field, since the last click
+        self._tabbed = False  # the last action moved focus with Tab
         self._focus_at: dict[int, list[dict]] = {}  # what had focus when each streamed line was planned
         self._spoke = False  # a say or answer line ran in this run
         self._answered = False  # an answer line ran since the last refused draw-only done
@@ -2414,16 +2414,17 @@ class Brain:
         cannot name (no element table, as in Drive, or an unnamed icon) right
         after typing, which may be the Send button. Return in Numbers, a
         terminal, an editor or a form sends nothing, and neither does a plain
-        Return in a mail (MAIL_APPS, MAIL_FIELD): in a mail app the gate's
-        send shortcuts send, as Send does. `focused` is what had
-        focus when the line was planned. Space or Return (pressed, held or
+        Return in a mail's recipients or body. In a mail app, the gate's
+        send shortcuts, Return in a chat or comment box, and Return after
+        tabbing to an unknown control may send. `focused` is
+        what had focus when the line was planned. Space or Return (pressed, held or
         typed) on a focused control named Send presses it, as a click does."""
         v, a = cmd.verb, cmd.args
         if self._presses_focused(cmd) and any(
             SEND_TARGET.search(n) for f in focused if not _takes_text(f) for n in element_names(f)
         ):
             return True
-        keys = self.gate.held | set(a.get("keys", ()))  # hold cmd, then press return, is Cmd+Return
+        keys = self.gate.keys_down(cmd) | self.gate.held_keys()
         in_mail = bool(MAIL_APPS.search(self.notes_app() or ""))
         if in_mail and v == "press" and any(c <= keys for c in self.gate.send_combos):
             return True
@@ -2432,8 +2433,15 @@ class Brain:
             before, fields = ret
             if fields and all(is_search_field(f) for f in fields):
                 return False  # Return in a search field finds a chat, it sends nothing
-            if not keys & CHORD_MODIFIERS and (in_mail or (fields and all(is_mail_field(f) for f in fields))):
+            plain = not keys & CHORD_MODIFIERS
+            if plain and fields and all(is_mail_field(f) for f in fields):
                 return False
+            if plain and in_mail:
+                # After Tab, Return may press Send even when the planner cannot name the control.
+                unknown_control = all(not _takes_text(f) and not element_names(f) for f in fields)
+                if self._tabbed and unknown_control:
+                    return True
+                return any(is_message_field(f) and not is_mail_field(f) for f in fields)
             if self._chat_context():
                 return True
             return bool(before.strip()) and any(is_message_field(f) for f in fields)
@@ -2449,6 +2457,8 @@ class Brain:
         """Keep the text typed since the last Return and since the last click,
         which tell a send from a bare Return or a click."""
         v, a = cmd.verb, cmd.args
+        if v in MUTATING:
+            self._tabbed = v == "press" and set(a["keys"]) in ({"tab"}, {"shift", "tab"})
         if v in ("type", "el_type"):
             text = a.get("text", "")
             if v == "el_type" and isinstance(a.get("element"), dict):
