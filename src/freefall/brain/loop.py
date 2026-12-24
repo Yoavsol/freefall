@@ -375,9 +375,13 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
 # message (Message, Reply, Compose, Comment, Post): Return in Numbers, a
 # terminal, a code editor or a form moves on and sends nothing. The chat
 # context also counts a click on an unknown or unnamed element after typing.
+# A mail goes out with Send or a send shortcut: a plain Return in a mail app,
+# or in a mail's recipients or body in a browser (by the whole name: a chat's
+# "Message Body Shop" is a composer), takes a suggestion or starts a new line.
+MAIL_APPS = re.compile(r"mail|outlook|thunderbird|spark|superhuman|mimestream", re.IGNORECASE)
+MAIL_FIELD = re.compile(r"(?:to|cc|bcc):?(?: recipients)?|message body(?:,.*)?", re.IGNORECASE)
 CHAT_APPS = re.compile(
-    r"whatsapp|messages|imessage|slack|telegram|signal|discord|teams|messenger|wechat|skype|"
-    r"mail|outlook|thunderbird|spark|superhuman|mimestream",
+    r"whatsapp|messages|imessage|slack|telegram|signal|discord|teams|messenger|wechat|skype|" + MAIL_APPS.pattern,
     re.IGNORECASE,
 )
 SEND_TASK = re.compile(
@@ -465,6 +469,11 @@ def _takes_text(el: object) -> bool:
         return False
     role = str(el.get("role") or "")
     return role in TEXT_ROLES or role in ("AXSecureTextField", "AXWebArea", "document") or "text" in role.lower()
+
+
+def is_mail_field(el: dict) -> bool:
+    """A mail's recipients or body, where a plain Return never sends."""
+    return any(MAIL_FIELD.fullmatch(n) for n in element_names(el))
 
 
 def is_search_field(el: dict) -> bool:
@@ -2404,7 +2413,9 @@ class Brain:
         Return outside a search field, and a click on an element the brain
         cannot name (no element table, as in Drive, or an unnamed icon) right
         after typing, which may be the Send button. Return in Numbers, a
-        terminal, an editor or a form sends nothing. `focused` is what had
+        terminal, an editor or a form sends nothing, and neither does a plain
+        Return in a mail (MAIL_APPS, MAIL_FIELD): in a mail app the gate's
+        send shortcuts send, as Send does. `focused` is what had
         focus when the line was planned. Space or Return (pressed, held or
         typed) on a focused control named Send presses it, as a click does."""
         v, a = cmd.verb, cmd.args
@@ -2412,11 +2423,17 @@ class Brain:
             SEND_TARGET.search(n) for f in focused if not _takes_text(f) for n in element_names(f)
         ):
             return True
+        keys = self.gate.held | set(a.get("keys", ()))  # hold cmd, then press return, is Cmd+Return
+        in_mail = bool(MAIL_APPS.search(self.notes_app() or ""))
+        if in_mail and v == "press" and any(c <= keys for c in self.gate.send_combos):
+            return True
         ret = self._return_send(cmd, focused)
         if ret is not None:
             before, fields = ret
             if fields and all(is_search_field(f) for f in fields):
                 return False  # Return in a search field finds a chat, it sends nothing
+            if not keys & CHORD_MODIFIERS and (in_mail or (fields and all(is_mail_field(f) for f in fields))):
+                return False
             if self._chat_context():
                 return True
             return bool(before.strip()) and any(is_message_field(f) for f in fields)

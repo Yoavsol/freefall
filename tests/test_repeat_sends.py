@@ -516,3 +516,55 @@ def test_a_payment_that_sends_again_keeps_the_payment_reason_first():
     assert len(asked) == 2 and asked[0][1].startswith("always asks: payment"), asked
     assert asked[1][1].startswith("always asks: payment") and "sends again" in asked[1][1], asked
     assert "not sent again" in (ks.reason or ""), ks.reason
+
+
+# A mail goes out with Send or a send shortcut. Return there takes a suggested
+# recipient or starts a new line, but it counted as a send: the first Send
+# asked as a second one, and a no stopped the task with nothing sent.
+SEND = {"role": "AXButton", "title": "Send", "x": 90, "y": 90, "w": 20, "h": 20}
+
+
+@pytest.mark.parametrize(
+    "app, field, line",
+    [
+        ("Mail", {"role": "AXTextField", "title": "To:"}, 'type "Sam"\npress return\n'),
+        ("Mail", {"role": "AXTextArea"}, 'type "Hi Sam,\\n\\nIt works."\n'),
+        ("Google Chrome", {"role": "AXComboBox", "label": "To recipients"}, 'type "Sam"\npress return\n'),
+        ("Google Chrome", {"role": "AXTextArea", "label": "Message Body"}, 'type "Hi Sam,\\n\\nIt works."\n'),
+    ],
+)
+def test_the_first_send_of_a_mail_is_not_a_second_one(app, field, line):
+    brain, _, asked, _ = _brain([line, "click 100 100\n"], max_turns=2)
+    brain.frontmost_app = lambda: app
+    brain._focused = lambda: [field]
+    brain._hit = lambda x, y: SEND
+    asyncio.run(brain.run("email Sam that it works"))
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    "app, field, send",
+    [
+        ("Mail", "Message Body", "press cmd+shift+d"),
+        ("Mail", "Message Body", "press cmd+return"),
+        ("Mail", "Message Body", "hold cmd\npress return\nrelease cmd"),
+        ("Mail", "Message Body", "click 100 100"),
+        ("Google Chrome", "Message Body", "press cmd+return"),
+        ("Google Chrome", "Message Body Shop", "press return"),  # a chat with a shop, not a mail
+    ],
+)
+def test_a_second_send_still_asks_however_it_is_sent(app, field, send):
+    brain, _, asked, _ = _brain([f'type "it works"\n{send}\n', f'type "it works!"\n{send}\n'], max_turns=2)
+    brain.frontmost_app = lambda: app
+    brain._focused = lambda: [{"role": "AXTextArea", "label": field}]
+    brain._hit = lambda x, y: SEND
+    asyncio.run(brain.run("email Sam that it works"))
+    assert len(asked) == 1 and "sends again" in asked[0][1]
+
+
+def test_the_send_shortcut_of_mail_sends_nothing_in_another_app():
+    """Cmd+Shift+D opens the Desktop in Finder."""
+    brain, _, asked, _ = _brain(["press cmd+shift+d\n", "press cmd+shift+d\nclick 10 10\n"], max_turns=2)
+    brain.frontmost_app = lambda: "Finder"
+    asyncio.run(brain.run("find the report to send to Sam"))
+    assert asked == []
