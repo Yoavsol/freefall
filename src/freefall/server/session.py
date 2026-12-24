@@ -506,6 +506,9 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            # The app says that only the voice goes to a company when its
+            # brain reports this (public #2045).
+            screen_local=egress.screen_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -830,6 +833,10 @@ class Session:
                 # The same for the front app's bundle id: a report without
                 # it (another app in front in Private mode) is unknown.
                 self.state.pop("frontmost_bundle", None)
+                # And for a hold: the model reads the state as a hint, and a
+                # window that is back is not away any more.
+                self.state.pop("frames_held", None)
+                self.state.pop("frames_held_since", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:

@@ -18,6 +18,7 @@ from typing import TextIO
 
 from . import __version__, app_status
 from .config import Config, ConfigError, load_config, split_spec
+from .platforms import THIS_COMPUTER
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -320,7 +321,23 @@ def _is_loopback(url: str) -> bool:
         return False
 
 
-def _local_server_status(r, url: str) -> str:
+OLLAMA_MODEL_NOT_LISTED = " (configured model not listed)"
+
+
+def _ollama_model_name(model: str) -> str:
+    """Compare Ollama names with the same default host, namespace and tag."""
+    model = model.lower().removeprefix("https://").removeprefix("http://")
+    parts = model.rsplit("/", 2)
+    if len(parts) == 1:
+        parts.insert(0, "library")
+    if len(parts) == 2:
+        parts.insert(0, "registry.ollama.ai")
+    if ":" not in parts[-1]:
+        parts[-1] += ":latest"
+    return "/".join(parts)
+
+
+def _local_server_status(r, url: str, *, ollama_model: str = "") -> str:
     if r.status_code != 200:
         return f"HTTP {r.status_code} ({url})"
     try:
@@ -334,13 +351,21 @@ def _local_server_status(r, url: str) -> str:
         return f"reachable at {url} (0 models)"
     if not isinstance(data, list):
         return f"unexpected response ({url})"
-    return f"reachable at {url} ({len(data)} models)"
+    status = f"reachable at {url} ({len(data)} models)"
+    if ollama_model and data and all(isinstance(item, dict) and isinstance(item.get("id"), str) for item in data):
+        if _ollama_model_name(ollama_model) not in {_ollama_model_name(item["id"]) for item in data}:
+            status += OLLAMA_MODEL_NOT_LISTED
+    return status
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
     out = []
+    selected_vendor, selected_model = split_spec(cfg.provider)
+    # Ollama may serve cloud models that do not appear in the local list.
+    tag = selected_model.rsplit("/", 1)[-1].partition(":")[2].lower()
+    local_ollama_model = selected_model if tag != "cloud" and not tag.endswith("-cloud") else ""
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
     async with (
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
@@ -352,14 +377,16 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
             except ValueError as exc:
                 out.append((vendor, f"misconfigured: {exc}"))
                 continue
-            c = local_c if _is_loopback(url) else remote_c
+            loopback = _is_loopback(url)
+            c = local_c if loopback else remote_c
+            model = local_ollama_model if loopback and vendor == selected_vendor == "ollama" else ""
             # A gateway that asks for a key (public #1283): the vendor's own key,
             # to that vendor's configured address only.
             key = cfg.api_key(vendor)
             headers = {"authorization": f"Bearer {key}"} if key else None
             try:
                 r = await c.get(f"{url}/models", headers=headers)
-                out.append((vendor, _local_server_status(r, url)))
+                out.append((vendor, _local_server_status(r, url, ollama_model=model)))
             except Exception:
                 out.append((vendor, f"not running ({url})"))
     return out
@@ -486,6 +513,15 @@ PERM_PANES = {
 }
 
 
+def _pane_label(label: str, mac: tuple[int, int] | None) -> str:
+    """The page System Settings shows for `label` on this macOS. On 27.0 to
+    27.2 there is no Privacy & Security > Accessibility row: the switch is
+    under Device Control and Data Access (public #1582, #1595)."""
+    if label == "Accessibility" and app_status.opens_device_control(mac):
+        return app_status.DEVICE_CONTROL_PAGE
+    return label
+
+
 def _host_app() -> str:
     """Plain name of the app that owns this terminal's permissions."""
     term = os.environ.get("TERM_PROGRAM", "")
@@ -507,6 +543,7 @@ def doctor_fixes(
     host_app: str = "your terminal app",
     app: tuple[str | None, bool | None] = (None, None),
     app_installed: bool = False,
+    mac: tuple[int, int] | None = None,
 ) -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix.
 
@@ -516,8 +553,11 @@ def doctor_fixes(
 
     `app_installed`: Freefall.app is on this Mac. The terminal's permissions
     are then not fixes (they only matter for `freefall run` in this terminal, and
-    turning them on does nothing for the app); see terminal_permission_fixes."""
-    fixes: list[str] = [] if app_installed else terminal_permission_fixes(perms, host_app)
+    turning them on does nothing for the app); see terminal_permission_fixes.
+
+    `mac` is the macOS (major, minor) that picks the Settings page names;
+    None means this Mac's own."""
+    fixes: list[str] = [] if app_installed else terminal_permission_fixes(perms, host_app, mac)
     _model_fixes(fixes, key_vendors, local_up, cfg, app)
     return fixes
 
@@ -538,9 +578,12 @@ def all_good_line(has_app: bool, terminal_ready: bool) -> str:
     return line
 
 
-def terminal_permission_fixes(perms: list[tuple[str, str, str]], host_app: str) -> list[str]:
+def terminal_permission_fixes(
+    perms: list[tuple[str, str, str]], host_app: str, mac: tuple[int, int] | None = None
+) -> list[str]:
     """Fixes for the permissions of the app that runs this terminal."""
     fixes: list[str] = []
+    mac = mac or app_status.mac_version()
     for name, status, _why in perms:
         if name == "Microphone":
             if status == "DENIED":
@@ -552,6 +595,7 @@ def terminal_permission_fixes(perms: list[tuple[str, str, str]], host_app: str) 
         if status == "ok" or name not in PERM_PANES:
             continue
         pane, label, effect = PERM_PANES[name]
+        label = _pane_label(label, mac)
         fixes.append(
             f"{name} is off, so {effect} Open System Settings > Privacy & Security > {label}, turn on "
             f"{host_app}, then quit and reopen it. Shortcut: "
@@ -695,21 +739,21 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         if missing:
             fix = (
                 f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
-                "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
+                f"the voice on {THIS_COMPUTER} with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
             )
         return line, fix
     base = cfg.base_url_unchecked(LOCAL_VENDOR)
     status = asyncio.run((probe or probe_local)(base))
-    line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
+    line = f"{cfg.stt}, audio stays on {THIS_COMPUTER}: {status}{lang}"
     if status.startswith("answers"):
         return line, None
     if status.startswith("REFUSED"):
         return line, (
-            f"The local speech-to-text URL is not on this Mac ({base}). Set "
+            f"The local speech-to-text URL is not on {THIS_COMPUTER} ({base}). Set "
             "FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1."
         )
     return line, (
-        f"Voice is set to stay on this Mac, but no local Whisper server answers at {base}. "
+        f"Voice is set to stay on {THIS_COMPUTER}, but no local Whisper server answers at {base}. "
         f"Start one (README: Voice that stays on your Mac): {LOCAL_STT_START}"
     )
 
@@ -844,7 +888,7 @@ def cmd_doctor(args) -> int:
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
-    print_report("Agent CLIs signed in on this Mac (their own status command only):")
+    print_report(f"Agent CLIs signed in on {THIS_COMPUTER} (their own status command only):")
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
@@ -858,6 +902,11 @@ def cmd_doctor(args) -> int:
             print(f"\nNote (only for freefall run in this terminal, Freefall.app does not need it): {fix}")
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
+    if dict(local).get("ollama", "").endswith(OLLAMA_MODEL_NOT_LISTED):
+        fixes.append(
+            f"Ollama did not list the configured model {cfg.provider}. "
+            "Run ollama list to check the name and tag. Select a listed model or pull the one you want."
+        )
     if point_fix:
         fixes.append(point_fix)
     if voice_fix:
@@ -1484,7 +1533,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--stt",
         help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3 or "
-        "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
+        f"whisper-local to keep the audio on {THIS_COMPUTER} (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     mode = r.add_mutually_exclusive_group()
@@ -1764,7 +1813,7 @@ def serve_notes(cfg: Config) -> list[str]:
         try:
             notes.append(
                 f"speech-to-text {cfg.stt} at {loopback_url(cfg.base_url_unchecked(LOCAL_VENDOR))}: "
-                "audio stays on this Mac"
+                f"audio stays on {THIS_COMPUTER}"
             )
         except LocalURLError as exc:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")

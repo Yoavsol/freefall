@@ -204,11 +204,11 @@ def command(args: dict) -> str:
     if args.get("replay"):
         parts.append("--replay")
     if args.get("planner") == "codex-stub":
-        parts.append(f"--planner codex-stub --codex-start-ms {args['codex_start_ms']:.0f}")
+        parts.append(f"--planner codex-stub --codex-start-ms {str(args['codex_start_ms']).removesuffix('.0')}")
     if args.get("busy_screen"):
         parts.append("--busy-screen")
         if args.get("busy_ms", 250) != 250:
-            parts.append(f"--busy-ms {args['busy_ms']:.0f}")
+            parts.append(f"--busy-ms {str(args['busy_ms']).removesuffix('.0')}")
     if args.get("scenario", "all") != "all":
         parts.append(f"--scenario {args['scenario']}")
     if args.get("runs", 30) != 30:
@@ -219,6 +219,10 @@ def command(args: dict) -> str:
         ("--ttft-ms", "ttft_ms", 1200),
         ("--decide-ms", "decide_ms", 400),
         ("--jitter", "jitter", 0.15),
+        ("--exec-ms", "exec_ms", 20),
+        ("--render-ms", "render_ms", 150),
+        ("--ax-ms", "ax_ms", 100),
+        ("--timeout", "timeout", 30),
     ):
         if key in args and float(args[key]) != default:
             parts.append(f"{flag} {float(args[key]):g}")

@@ -139,10 +139,20 @@ What has run where:
   `make check-linux` type-checks and clippy-checks all Linux code except the
   `pipewire` module.
 - Real Linux (Ubuntu 24.04, Xvfb, throwaway machine): `scripts/e2e.sh`
-  passes, and `pw.rs` type-checks against libpipewire. The Wayland portals
-  at runtime have not run; the AppImage script has run there (see the PR).
-- Wayland Private mode: the portal does not say which process owns the
-  window the user picked, so the binding is the user's pick in the dialog.
+  passes, and `pw.rs` type-checks against libpipewire. The AppImage script
+  has run there (see the PR).
+- Real Wayland, reported by the contributors of the first-frame fix (#967)
+  on their branches: Hyprland 0.56.2 with PipeWire 1.6.8 (Arch/Omarchy),
+  full-screen and window capture against a loopback stub; GNOME (Ubuntu), a
+  full-screen dry run against the brain with the fake model. KDE, wlroots
+  and the RemoteDesktop portal still need live runs.
+- Wayland Private mode: requires the portal to report a window `source_type`
+  (ScreenCast v3+); streams with a monitor or omitted `source_type` are refused.
+  No frame of the picked window is sent until it is drawn: frames that are all
+  black (a buffer the compositor has not drawn into yet) are dropped, and the
+  session fails if none is drawn in 5 s. The portal still does not say which
+  process owns the picked window, so the binding is the user's pick in the
+  dialog.
 
 The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
 drops pip's `direct_url.json`, and fails if the home or repo path appears in
@@ -157,6 +167,11 @@ clients print at the start of every run which hosted services the brain sends
 the screen, text or audio to, from its `session.created`; a job an older brain
 does not report is printed as "an unknown service". `Freefall.AppImage brain`
 and `freefall-brain.cmd` run by hand do not add the flag.
+
+On Linux, if `--brain URL` selects an endpoint other than the default
+`ws://127.0.0.1:8765/v1/session`, the AppImage connects the client directly.
+Start the brain at that endpoint separately. The client says that brain is
+not verified, as for any brain this launch did not start.
 
 Consent before the first frame: a run without `--text` connects, prints
 "connected, no screen sent" and exits. It sends no frame, and the client

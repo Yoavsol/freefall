@@ -1394,20 +1394,24 @@ def normalize_for_deny(text: str) -> str:
     # reading it another way can only add a deny.
     # main's reading before #340 (ansi_c_strings_v1) comes first and as it
     # was, so this is never laxer than main.
-    readings = dict.fromkeys(
-        [ansi_c_strings_v1(out)]
-        + [
-            ansi_c_strings(out, q, c, legacy)
-            for q, c, legacy in (
-                (True, True, False),
-                (True, False, False),
-                (True, True, True),
-                (True, False, True),
-                (False, True, False),
-                (False, False, False),
-            )
-        ]
-    )
+    # All seven readings are identical without dollar-quoted strings. Avoid
+    # parsing the same text repeatedly, but still undo plain quotes and escapes.
+    readings: Iterable[str] = (out,)
+    if "$'" in out or '$"' in out:
+        readings = dict.fromkeys(
+            [ansi_c_strings_v1(out)]
+            + [
+                ansi_c_strings(out, q, c, legacy)
+                for q, c, legacy in (
+                    (True, True, False),
+                    (True, False, False),
+                    (True, True, True),
+                    (True, False, True),
+                    (False, True, False),
+                    (False, False, False),
+                )
+            ]
+        )
     done = []
     for r in readings:
         r = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", r)
