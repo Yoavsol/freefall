@@ -28,6 +28,31 @@ import Testing
         return (s, overlay)
     }
 
+    @MainActor @Test func aDragChecksBothEndsAgainstTheSameFrame() async throws {
+        let (s, _) = session()
+        let now = s.clock.now()
+        s.frames[2] = s.latest
+        s.history.record(seq: 1, ts: now - 2, changedRect: nil)
+        s.history.record(seq: 2, ts: now - 1, changedRect: [1240, 760, 20, 20],
+                         changedRects: [[1240, 760, 20, 20]])
+        var results: [ExecOutcome] = []
+        s.events.commandDone = { _, out in results.append(out) }
+        s.queue = [
+            WireCommand(cmdID: "center", line: "click 640 400", frameSeq: 1, mode: "dry-run"),
+            WireCommand(cmdID: "drop", line: "drag 640 400 1250 770", frameSeq: 1, mode: "dry-run"),
+            WireCommand(cmdID: "pick", line: "drag 1250 770 640 400", frameSeq: 1, mode: "dry-run"),
+            WireCommand(cmdID: "fresh", line: "drag 640 400 1250 770", frameSeq: 2, mode: "dry-run"),
+        ]
+        s.pump()
+        await waitUntil { results.count == 4 }
+        try #require(results.count == 4)
+        #expect(results[0].ok && results[0].via == "dry-run")
+        #expect(results[1].error == "stale_target" && results[1].planned.isEmpty)
+        #expect(results[2].error == "stale_target" && results[2].planned.isEmpty)
+        #expect(results[3].ok && results[3].via == "dry-run")
+        #expect(s.executor.postedCount == 0)
+    }
+
     @MainActor @Test func clickRunsWhileTheCompanionIsStillFlying() async throws {
         let (s, overlay) = session()
         overlay.model.advance(pointer: .zero)

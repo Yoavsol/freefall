@@ -36,6 +36,12 @@ the bound app), guide (explain, point and draw; the client refuses every
 acting command itself) and drive (needs the app's consent flow, so the
 headless binaries refuse it).
 
+During a Background task the clients normally capture about once a second.
+After a successful click, keystroke or accessibility action they check for
+the result after about 250 ms. For actions in quick succession, they allow
+about 500 ms for the last change to appear while continuing to listen for
+commands and stops.
+
 ## Linux client
 
 ```
@@ -59,7 +65,7 @@ names this flag.
 | Password manager windows (desktop apps) | the visible part blacked out of every frame, full screen and Private mode, by /proc name, executable or WM_CLASS, and the KDE wallet daemon's "KDE Wallet" and Seahorse's "Passwords and Keys" by exact WM_NAME (`privacy::is_password_manager`); a managed, non-32-bit window above covers it (`privacy::visible_vaults`); the list is read before and after each grab; `--show-password-managers` turns it off | not hidden: the portal hands over finished frames and lists no windows |
 | Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read (listed by role and frame only); full-screen runs never touch AT-SPI | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
-| Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
+| Drive mode | XTest (refused while the user holds a modifier; the agent's own held keys do not count) | RemoteDesktop portal; in Private mode pointer points are relative to the picked window |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
 | Stop on any desktop | `freefall-linux stop`, or `kill -USR1 <pid>` | same |
 
@@ -94,7 +100,18 @@ spoken stop word does not apply to it.
 Background mode needs at least one working stop (Esc twice, a bound stop
 shortcut, or the stop file): without any, only dry-run and guide run, and
 the refusal names each reason.
-Portal calls time out (10 s for a call, 120 s for a dialog answer).
+Portal calls time out (10 s for a call, 120 s for a dialog answer). The
+screen-share picker gets one wait of 60 s for all its steps (each later
+step still gets at least 10 s): before it may open, the client prints what
+to pick (`waiting for your desktop's share picker: pick the screen to
+share ...`, or, when it sends a saved choice, what to pick if the picker
+opens anyway), and when nobody answers in time it
+closes the request and stops with `nobody answered the desktop's share
+picker within 60 s`, without opening the picker again. Drive mode on
+Wayland needs the portal's RemoteDesktop interface; on a desktop whose
+portal has none (xdg-desktop-portal-hyprland) the client says so before any
+picker opens, and dry-run, guide and background (with `--private`) still
+work there.
 The screen-share dialog is remembered (public #2608): Freefall asks the
 portal to keep the choice until revoked (`persist_mode` 2, on SelectSources
 for a screencast, on SelectDevices for screencast plus remote desktop) and
@@ -112,6 +129,11 @@ replaced by the new one. If the portal refuses a saved token, it is deleted
 and the dialog shows again; a cancelled dialog is not asked again in that
 run. To forget every choice, delete that folder (or revoke it in the
 desktop's settings).
+In drive mode both input backends track the keys and buttons the agent
+holds and let go of them on Esc twice, a takeover, a failed post and exit (a
+held button goes back to where it went down first); `computer.input.nack`
+names what was released, and a hold counts as busy for takeover. With `--private NAME` on X11 the session starts on the monitor
+that shows most of the app's top window, as on Windows.
 After the Wayland portal opens the stream, Freefall waits up to 5 seconds
 for the first usable PipeWire frame. If the portal omits the stream size
 or reports an empty size, Freefall uses the frame dimensions.

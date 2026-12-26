@@ -4,7 +4,13 @@ Freefall can see your screen and, in `--live` mode, control your mouse and keybo
 
 ## Reporting a vulnerability
 
-Please report privately to the maintainers (open a private security advisory on the repository once it is public). Do not open a public issue for vulnerabilities. We aim to reply within 7 days.
+Please report privately to the maintainers. Do not open a public issue for vulnerabilities. We aim to reply within 7 days.
+
+On the public repository, open the **Security** tab and click **Report a vulnerability** to send a private report.
+
+## Official downloads and look-alikes
+
+The only official downloads are the release assets at https://github.com/walidboulanouar/freefall/releases and the install commands in the README. Other repos or sites that use the Freefall name are not maintained by us. Every release file is built in CI (`.github/workflows/release.yml`) and comes with `SHA256SUMS`, an SBOM and a signed build provenance attestation; the installers themselves are not code signed yet. Check a download against `SHA256SUMS` from the releases page before you install it (commands per platform: "Check a download" in the README), and report a look-alike repo or site in an issue.
 
 ## What the project guarantees
 

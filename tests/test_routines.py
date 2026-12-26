@@ -62,11 +62,14 @@ class App:
                 return
             await self.receive("confirm.reply", confirm_id=data["confirm_id"], approved=self.approve)
 
-    def frame(self, *elements):
+    def frame(self, *elements, captured=None):
         seq = self.session.ring.seq + 1
         # A post-Esc frame must be strictly later, even on a coarse Windows clock.
         self.session.clock.t0_mono -= 0.05
-        self.session.media(HEADER.pack(1, 0.1, seq) + jpeg())
+        self.session.media(HEADER.pack(1, captured if captured is not None else 0.1, seq) + jpeg())
+        if captured is not None:
+            self.session.ring.newest().meta.update(captured=captured, meta_received=True)
+            self.session.ring.notify()
         self.session.elements.put(table(*elements, seq=seq))
 
     def data(self, kind):
@@ -172,6 +175,27 @@ def test_confirm_each_send_and_never_replan_denial(tmp_path, monkeypatch, approv
             assert client.lines == (["press #3"] if approved else [])
             if approved:
                 assert client.commands[0]["mode"] == "background"
+
+    asyncio.run(run())
+
+
+def test_background_routine_can_replay_but_cannot_hand_off_to_demo(tmp_path, monkeypatch):
+    """A saved routine replays without a planner, so it runs with Demo picked.
+    Its handoff to the planner would let Demo click a fixed point in the
+    shared app: refused before Demo writes a line (public #3124)."""
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            client.session.cfg.provider = "fake:demo"
+            await client.register(send_plan())
+            assert (await client.ask())["state"] == "done"
+            assert client.lines == ["press #3"]
+
+            # The button disappeared: the routine hands off to the planner.
+            client.frame(FIELD)
+            assert (await client.ask())["state"] == "stopped"
+            assert client.data("error")[-1]["code"] == "dry_run_only"
+            assert client.lines == ["press #3"]
 
     asyncio.run(run())
 
@@ -388,7 +412,7 @@ def test_private_app_fixture_search_and_result_after_a_clean_approved_run(tmp_pa
             def fixture(app):
                 # An in-memory stand-in for FixtureApp's search field and button.
                 query = json.loads(app.lines[0].split(" ", 2)[2])
-                app.frame(dict(BUTTON, n=7, x=30), dict(FIELD, value=query))
+                app.frame(dict(BUTTON, n=7, x=30), dict(FIELD, value=query), captured=0.6)
 
                 def submit(app):
                     assert app.lines[-1] == "press #7"
@@ -438,7 +462,7 @@ def test_a_routine_send_still_counts_after_the_handoff_to_the_planner(tmp_path, 
                 ],
             )
             await client.register(plan)
-            client.after = lambda app: app.frame(FIELD, dict(BUTTON, title="Find"), SEND)
+            client.after = lambda app: app.frame(FIELD, dict(BUTTON, title="Find"), SEND, captured=0.6)
             answers = iter([True, approved])
 
             async def send(message, _send=client.send):

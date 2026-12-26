@@ -36,6 +36,14 @@ def test_the_committed_page_is_what_the_raw_runs_render(report):
     )
 
 
+@pytest.mark.parametrize("previous", [[], [{}], [{"model_frames": None}]])
+def test_frame_comparisons_distinguish_missing_from_zero(report, previous):
+    step = report.Step("run", "title", "change", watch=(("search", "model_frames"),))
+    before = {"results": {"search": previous}}
+    now = {"results": {"search": [{}, {"model_frames": 0}, {"model_frames": 4}]}}
+    assert report.changes(step, now, before) == ["- `search` frames to model per run: - before, 2.0 now."]
+
+
 def test_command_keeps_nondefault_timings(report):
     args = dict(stt_ms=10, ttft_ms=50.5, decide_ms=15, jitter=0, exec_ms=5, render_ms=20, ax_ms=12, timeout=6)
     words = report.command(args).split()
@@ -134,7 +142,8 @@ def test_every_shipped_speed_file_labels_itself_a_simulator_run(report):
     for p in sorted(report.RUNS.glob("*.json")):
         data = json.loads(p.read_text(encoding="utf-8"))
         assert data["kind"] == "simulator" and data["not_a_real_model_run"] is True, p.name
-        assert data["model"] == ("none" if data["args"].get("replay") else "stub"), p.name
+        no_model = data["args"].get("replay") or data["args"].get("launch")
+        assert data["model"] == ("none" if no_model else "stub"), p.name
         if data["model"] == "stub" and data["planner"] == "fake:scripted":
             assert data["stub_delay_ms"] == float(data["args"]["ttft_ms"]), p.name
     # The push-to-talk run with a fixed stub wait is the one most easily quoted as a model's speed.

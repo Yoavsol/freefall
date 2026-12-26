@@ -35,6 +35,17 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
+
+    var historyStatus: (glyph: Step.Status, label: String) {
+        switch state {
+        case "active": return (.active, "In progress")
+        case "queued": return (.todo, "Queued")
+        case "done": return (.done, "Completed")
+        case "stopped": return (.failed, "Stopped")
+        case "interrupted": return (.failed, "Interrupted")
+        default: return (.todo, "Unknown status")
+        }
+    }
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
@@ -153,6 +164,11 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
+    /// The one local-network host the user allowed plain ws:// to, in
+    /// Settings > Brain. A different host in the URL needs its own allow.
+    @Published var allowedLANBrainHost: String? {
+        didSet { defaults.set(allowedLANBrainHost, forKey: "allowedLANBrainHost") }
+    }
     @Published var provider: String {
         didSet {
             defaults.set(provider, forKey: "provider")
@@ -282,8 +298,9 @@ final class AppState: ObservableObject {
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
-    /// default) and never in a quiet session.
-    var liveVoice: Bool { voiceOn && !quietSessions }
+    /// default) and never in a quiet session. Never while `Freefall.voiceOutput`
+    /// is off: Live then replies in text.
+    var liveVoice: Bool { Freefall.voiceOutput && voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
         SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
@@ -292,6 +309,8 @@ final class AppState: ObservableObject {
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
         session?.speakLive = liveVoice
+        // No voice output: no speaker, and the OpenAI key is not read for one.
+        guard Freefall.voiceOutput else { return }
         session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
     }
 
@@ -302,6 +321,7 @@ final class AppState: ObservableObject {
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
+        guard Freefall.voiceOutput else { return }
         testVoice?.stop()
         var s = speechSettings
         s.enabled = true
@@ -316,6 +336,9 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
+            if companion.talk != oldValue.talk {
+                defaults.set(true, forKey: CompanionSettings.talkMovedKey)
+            }
             if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
                 shortcutsChanged?()
             }
@@ -356,6 +379,12 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    /// Why the last Live start failed, from the brain's live.state; shown
+    /// under the Live switch until Live is turned on again.
+    @Published var liveError: String?
+    /// The brain said Live is on (live.state on=true) since the last start:
+    /// a later on=false with an error is a dropped session, not a failed start.
+    var liveRan = false
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
@@ -458,6 +487,8 @@ final class AppState: ObservableObject {
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
+    /// Set once in init: see `saveHistory`.
+    var persistsHistory = true
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
@@ -483,6 +514,7 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
+        allowedLANBrainHost = d.string(forKey: "allowedLANBrainHost")
         if let saved = d.string(forKey: "provider") {
             provider = saved
             model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
@@ -533,12 +565,16 @@ final class AppState: ObservableObject {
         voiceLocal = d.bool(forKey: "voiceLocal")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
-        voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
+        // Without voice output a saved "on" from an earlier version is ignored.
+        voiceOn = Freefall.voiceOutput && (d.object(forKey: "voiceOn") as? Bool ?? false)
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = HistoryStore.load()
+        // Only the app's own store reads and writes the task history file: a
+        // test's AppState never touches the user's history (public #1445).
+        persistsHistory = store === AppState.store
+        tasks = persistsHistory ? HistoryStore.load() : []
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -553,6 +589,7 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        retireUnfinishedTasks()  // tasks left running at the last quit: the brain that ran them is gone
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -719,6 +756,31 @@ final class AppState: ObservableObject {
         BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
     }
 
+    /// The brain URL as Settings > Brain checks it (plain ws:// rules).
+    var brainURLCheck: BrainLaunch.URLCheck {
+        BrainLaunch.checkSessionURL(brainURL, allowedLANHost: allowedLANBrainHost)
+    }
+
+    /// Always visible in Settings > Brain and the popover while the URL
+    /// points away from this Mac: frames go to that machine. No token, key
+    /// or query from the URL is in it.
+    var remoteBrainNote: String? {
+        guard case .ok(let url) = brainURLCheck else { return nil }
+        return BrainLaunch.remoteNote(url)
+    }
+
+    /// The note for the session that is open now (the URL field may have
+    /// been edited since): the popover shows it while connected.
+    var connectedRemoteNote: String? {
+        session.flatMap { BrainLaunch.remoteNote($0.config.brainURL) }
+    }
+
+    /// The LAN host Settings > Brain may offer to allow for plain ws://.
+    var lanHostAwaitingAllow: String? {
+        if case .plainLANNotAllowed(let host) = brainURLCheck { return host }
+        return nil
+    }
+
     /// What to say when the app uses a brain it did not start.
     var externalBrainNote: String {
         let account = BrainLaunch.provider(named: provider).keyAccount
@@ -761,10 +823,40 @@ final class AppState: ObservableObject {
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
-    var current: TaskRecord? { tasks.first { $0.state == "active" } }
+    /// The active task of this session. A record left "active" by an
+    /// earlier session (the app or the brain quit mid-task) is history, not
+    /// the current task, even while it is still among the newest 200.
+    var current: TaskRecord? { TaskBook.activeIndex(session: brainSession, in: tasks).map { tasks[$0] } }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
 
     // MARK: - Session
+
+    /// Writes the task history file, for the app's own store only (`persistsHistory`).
+    private func saveHistory() {
+        if persistsHistory { HistoryStore.save(tasks, session: brainSession) }
+    }
+
+    /// Tasks belong to one brain session and cannot resume on a new
+    /// connection: when it ends (a reconnect, a mode change, a lost
+    /// connection, or a new launch), an active or queued task is stopped
+    /// instead of showing as running forever (public #1445).
+    func retireUnfinishedTasks() {
+        brainSession = nil
+        var changed = false
+        for i in tasks.indices where tasks[i].state == "active" || tasks[i].state == "queued" {
+            tasks[i].state = "stopped"
+            changed = true
+        }
+        if changed { saveHistory() }
+    }
+
+    /// Close the current session, if any, and retire its unfinished tasks.
+    private func closeSession() {
+        let old = session
+        session = nil
+        old?.close()
+        retireUnfinishedTasks()
+    }
 
     private var connectionAttempt = UUID()
 
@@ -774,8 +866,7 @@ final class AppState: ObservableObject {
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
-        session?.close()
-        session = nil
+        closeSession()
         brainReportsVoiceLocal = nil  // the next brain says for itself
         brainReportsSpecs = []
         brainReportsSpeech = nil
@@ -792,8 +883,9 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
-        guard let url = BrainLaunch.sessionURL(brainURL) else {
-            let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
+        let check = brainURLCheck
+        guard case .ok(let url) = check else {
+            let why = BrainLaunch.refusal(check) ?? "Enter a valid ws:// or wss:// address in Settings > Brain."
             status = .unreachable(why)
             brainNote = why
             failPending(why)
@@ -807,8 +899,11 @@ final class AppState: ObservableObject {
             return
         }
         status = .connecting
-        guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
-            brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
+        let local = BrainLaunch.localEndpoint(url.absoluteString) != nil
+        guard autoStartBrain, local else {
+            // Keys are never pushed to a brain we did not start. A brain on
+            // another machine is always named, even while ours runs here.
+            brainNote = brain.running && local ? nil : externalBrainNote
             openSession(at: url)
             return
         }
@@ -943,10 +1038,43 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openSession(at url: URL) {
-        session?.close()
-        session = nil
+    /// The session settings for a brain at `url`. Nothing in them depends
+    /// on where the brain is: Private mode (the window mask and crop) and the
+    /// disclosure gate run on this Mac before any frame is sent, the same for
+    /// a brain here, on the network or remote. openSession swaps in the
+    /// address and owner token of the brain this app started.
+    func sessionConfig(at url: URL) -> SessionConfig {
         var cfg = SessionConfig()
+        cfg.brainURL = url
+        cfg.mode = effectiveMode
+        cfg.driveConsent = driveConsent
+        cfg.captureMode = captureMode
+        cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
+        cfg.confirmations = confirmRisky
+        cfg.confirmCountdown = Double(countdown)
+        cfg.captureEnabled = disclosureAccepted
+        cfg.pointerTolerance = pointerTolerance
+        cfg.capture.includeOwnWindows = letModelSeeFreefall
+        cfg.capture.hidePasswordManagers = hidePasswordManagers
+        cfg.drawingsVisible = drawingsVisible
+        cfg.speakLive = liveVoice
+        if Freefall.voiceOutput {
+            cfg.speech = speechSettings
+            // Read only when the cloud voice is picked; it stays in this process.
+            cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        }
+        // Push to talk's last path: Apple's speech, on this Mac only.
+        cfg.onDeviceSpeech = AppleOnDeviceSpeech()
+        cfg.speechLocale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
+        if quietSessions || firstLook {
+            cfg = Self.withoutCapture(cfg, drawOnScreen: !quietSessions)
+        }
+        return cfg
+    }
+
+    func openSession(at url: URL) {
+        closeSession()
+        var cfg = sessionConfig(at: url)
         if let own = brain.ownerConnection(for: url) {
             // Only the brain this app started, at the address it bound.
             cfg.brainURL = own.url
@@ -962,32 +1090,9 @@ final class AppState: ObservableObject {
             endLiveWithoutSession()
             if reconnectAttempt > 0 { recover(after: why) }
             return
-        } else {
-            cfg.brainURL = url
         }
-        cfg.mode = effectiveMode
-        cfg.driveConsent = driveConsent
-        cfg.captureMode = captureMode
-        cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
-        cfg.confirmations = confirmRisky
-        cfg.confirmCountdown = Double(countdown)
-        cfg.captureEnabled = disclosureAccepted
-        cfg.pointerTolerance = pointerTolerance
-        cfg.capture.includeOwnWindows = letModelSeeFreefall
-        cfg.capture.hidePasswordManagers = hidePasswordManagers
         overlay.setVisibleToCapture(letModelSeeFreefall)
-        cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)
-        cfg.speakLive = liveVoice
-        cfg.speech = speechSettings
-        // Read only when the cloud voice is picked; it stays in this process.
-        cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
-        // Push to talk's last path: Apple's speech, on this Mac only.
-        cfg.onDeviceSpeech = AppleOnDeviceSpeech()
-        cfg.speechLocale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
-        if quietSessions || firstLook {
-            cfg = Self.withoutCapture(cfg, drawOnScreen: !quietSessions)
-        }
         let s = ClientSession(config: cfg, overlay: overlay)
         wire(s)
         status = .connecting
@@ -998,6 +1103,7 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        let url = s.config.brainURL  // scrubbed from what the UI and the log show
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -1040,27 +1146,46 @@ final class AppState: ObservableObject {
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
             if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+                self.liveRan = false
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
             }
         }
-        s.events.disconnected = { [weak self, weak s] why in
+        s.events.disconnected = { [weak self, weak s] reason in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
             // Only a connection that was up, or a retry, recovers by itself:
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.retireUnfinishedTasks()  // they cannot resume on a new connection
+            let why = BrainLaunch.scrub(reason, url: url)  // shown in the UI: never a token from the URL
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
+            // Not the brain: say which switch Drive needs (public #2862).
+            if why == InputReadiness.driveNeedsInputMonitoring {
+                let problem = InputReadiness.inputMonitoring()
+                self.notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            if l.on { self.liveError = nil; self.liveRan = true }
+            if !l.on && self.live {
+                self.endLive(notify: false)  // clears liveDetail, so the reason is kept apart
+                if let error = l.error, !error.isEmpty {
+                    self.liveError = error
+                    // A session that ran and then closed (the provider ended it
+                    // after minutes of work) did start: say it stopped.
+                    let short = error.hasPrefix("Live needs") ? "Live needs an API key"
+                        : self.liveRan ? "Live stopped" : "Live did not start"
+                    self.overlay.model.showError(short)
+                }
+            }
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -1070,7 +1195,13 @@ final class AppState: ObservableObject {
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.task = { [weak self, weak s] t in
+            // Only the current, open session's tasks (public #1445): a late
+            // update from a closed or dropped one would bring back a task
+            // already marked stopped.
+            guard let self, let s, self.session === s, self.brainSession != nil else { return }
+            self.taskUpdated(t)
+        }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
@@ -1083,7 +1214,14 @@ final class AppState: ObservableObject {
             if n.full != n.short { self?.showProblem(n.full) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
-        s.events.log = { NSLog("Freefall: %@", $0) }
+        s.events.log = { NSLog("Freefall: %@", BrainLaunch.scrub($0, url: url)) }
+        // Drive: a line about to go to Freefall itself gives the keyboard back to this app first.
+        s.appToGiveBack = { [weak self] in
+            guard let self, let back = self.appBeforeBox,
+                  ProcessIdentity.stillBound(back, current: self.processIdentity(back.pid)) else { return nil }
+            return back.pid
+        }
+        s.closeCommandBox = { [weak self] in self?.closeCommandBox() }
     }
 
     /// `replay`: History's "Replay in Dry-run". The title may have been written
@@ -1097,14 +1235,133 @@ final class AppState: ObservableObject {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return  // the draft stays, so the request can be sent again once it is fixed
         }
+        draft = ""  // before the wait below, which may put the request back
+        // Drive: the app that was in front before the command box opened
+        // gets the keyboard back first, or the first key line goes to Freefall.
+        let back = takeFocusReturn()
+        // Drive, the box a non-activating panel with the keyboard: the
+        // user's app is still in front, but keys would type into the box.
+        let releaseBox = back == nil && boxKeepsKeyboard()
+        if releaseBox { closeCommandBox() }
         if let session, status == .connected, disclosureAccepted {
-            session.sendText(t, replay: replay)  // also resumes input after a stop
+            if releaseBox {
+                sendAsk(session, t, replay)  // after a state report with the app's own focus
+            } else if let back {
+                let stoppedBefore = session.stopped
+                returnFocus(to: back) { [weak self, weak session] in
+                    guard let self else { return }
+                    guard let session, self.session === session else {
+                        // A new session meanwhile: it gets the ask the usual way, never dropped.
+                        self.pendingText.append(PendingText(text: t, replay: replay))
+                        if self.status != .connecting { self.connect() }
+                        return
+                    }
+                    // Stopped (Esc twice) during the wait: sending would start it again.
+                    // The request goes back into the field instead.
+                    if session.stopped && !stoppedBefore {
+                        if self.draft.isEmpty { self.draft = t }
+                        return
+                    }
+                    self.sendAsk(session, t, replay)
+                }
+            } else {
+                session.sendText(t, replay: replay)  // also resumes input after a stop
+            }
         } else {
+            if let back { returnFocus(to: back) {} }
             // Sent once the session is up (the brain may take a few seconds to start).
             pendingText.append(PendingText(text: t, replay: replay))
             if status != .connecting { connect() }
         }
-        draft = ""
+    }
+
+    /// The command box opened but macOS did not give Freefall the keyboard
+    /// (another app kept it), so typing would go to that app: say so.
+    func keyboardMissed() {
+        NSLog("Freefall: command box open without the keyboard (another app kept it)")
+        notify(CompanionNotice(short: "Typing is not reaching Freefall",
+                               full: "The app in front kept the keyboard. Click the Freefall box, then type."),
+               state: .error)
+    }
+
+    // MARK: - Drive: the keyboard goes back after an ask
+
+    /// The last app other than Freefall that became active, bound to that
+    /// process instance: the app the user was in before Freefall took the
+    /// keyboard (the command box, a click back into its floating window, a
+    /// reopen from Finder). In Drive an ask must give the keyboard back to it
+    /// before the first action: every first key line went to Freefall.
+    var appBeforeBox: ProcessIdentity?
+    var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    var ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    var processIdentity: (pid_t) -> ProcessIdentity? = { ProcessIdentity.of($0) }
+    var activateApp: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0)?.activate() ?? false }
+    /// Closes the command box, popover or floating window (set by the app delegate).
+    var closeCommandBox: () -> Void = {}
+    /// Sends an ask after a fresh state report, with focus read again in the
+    /// app now in front. Replaced in tests.
+    lazy var sendAsk: (ClientSession, String, Bool) -> Void = { session, text, replay in
+        session.reportStateNow { [weak session] in session?.sendText(text, replay: replay) }
+    }
+    /// How long the app may take to come forward, and how often it is checked.
+    var focusReturnWait: TimeInterval = 1.0
+    var focusReturnPoll: TimeInterval = 0.02
+    lazy var focusReturnAfter: (TimeInterval, @escaping () -> Void) -> Void = { delay, run in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: run)
+    }
+    var focusReturnClock: () -> Date = Date.init
+
+    /// An app became active (NSWorkspace). Freefall itself is not noted.
+    func appActivated(_ pid: pid_t) {
+        guard pid != ownPID else { return }
+        appBeforeBox = processIdentity(pid)
+    }
+
+    /// The command box is about to open: note the app in front, when it is
+    /// not Freefall (a menu-bar click leaves it in front until then).
+    func noteBoxOpening() {
+        if let pid = frontmostPID() { appActivated(pid) }
+    }
+
+    /// The app to give the keyboard back to for this ask, or nil: only in
+    /// Drive, and only while Freefall is the app in front (else the keys
+    /// already go to the user's app).
+    func takeFocusReturn() -> ProcessIdentity? {
+        let mode = session?.config.mode ?? effectiveMode
+        guard mode == .drive, frontmostPID() == ownPID else { return nil }
+        return appBeforeBox
+    }
+
+    /// The command box (a non-activating panel) is the key window. Replaced in tests.
+    var commandBoxHasKeyboard: () -> Bool = { CommandBoxKeyboard.shared.held }
+
+    /// In Drive, the box must be closed before the ask runs: it has the
+    /// keyboard while another app is in front, so the first key line would
+    /// type into it. Closing it gives the keyboard back to that app.
+    func boxKeepsKeyboard() -> Bool {
+        let mode = session?.config.mode ?? effectiveMode
+        return mode == .drive && commandBoxHasKeyboard()
+    }
+
+    /// Close the box and bring `back` forward, then call `then` once it is
+    /// in front, or after `focusReturnWait` either way (the ask is never
+    /// dropped). A process that quit, or another one on its pid, is not
+    /// activated.
+    func returnFocus(to back: ProcessIdentity, then: @escaping () -> Void) {
+        closeCommandBox()
+        guard ProcessIdentity.stillBound(back, current: processIdentity(back.pid)), activateApp(back.pid) else {
+            then()
+            return
+        }
+        let deadline = focusReturnClock().addingTimeInterval(focusReturnWait)
+        func poll() {
+            if frontmostPID() == back.pid || !(focusReturnClock() < deadline) {
+                then()
+                return
+            }
+            focusReturnAfter(focusReturnPoll) { poll() }
+        }
+        poll()
     }
 
     // MARK: - First-run dry run
@@ -1286,6 +1543,7 @@ final class AppState: ObservableObject {
         audioGeneration &+= 1
         audioWatch.stop()
         audioWatchLock.unlock()
+        overlay.model.setMicLevel(0)
     }
 
     private func noteAudio(_ gen: Int, at t: TimeInterval) {
@@ -1360,6 +1618,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
+        liveError = nil
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
@@ -1386,6 +1645,7 @@ final class AppState: ObservableObject {
         }
         live = true
         liveDetail = "Starting"
+        liveRan = false
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
@@ -1397,7 +1657,6 @@ final class AppState: ObservableObject {
         mic.stop()
         endAudioCapture()
         if notify { session?.stopLive() }
-        overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
     }
 
@@ -1559,7 +1818,7 @@ final class AppState: ObservableObject {
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
         demoProgress(t)
     }
 
@@ -1577,7 +1836,7 @@ final class AppState: ObservableObject {
         tasks[i].steps[j].act = c.disp
         tasks[i].steps[j].app = c.app
         tasks[i].steps[j].check = c.fb
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
     }
 }
 
@@ -1728,7 +1987,8 @@ final class PermissionsModel: ObservableObject {
         default: .notAsked
         }
         return InputReadiness.Permissions(screenRecording: CGPreflightScreenCaptureAccess(),
-                                          accessibility: AXIsProcessTrusted(), microphone: mic)
+                                          accessibility: AXIsProcessTrusted(), microphone: mic,
+                                          inputMonitoring: CGPreflightListenEventAccess())
     }
     /// Accessibility, Screen Recording and Microphone are all allowed (no prompt).
     static var allGranted: Bool {

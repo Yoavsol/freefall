@@ -114,6 +114,10 @@ STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
 MAX_TYPE_CHARS = 2_000
+# How many lines one act call may carry. Every caller that hands lines to the
+# brain goes through SessionBrain.raw, so the cap lives here and each caller
+# reads the same number instead of carrying its own.
+MAX_ACT_LINES = 12
 MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120

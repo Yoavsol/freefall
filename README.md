@@ -7,11 +7,13 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI on main"></a>
+  <a href="https://github.com/walidboulanouar/freefall/releases/latest"><img src="https://img.shields.io/github/v/release/walidboulanouar/freefall?label=release" alt="Latest release"></a>
+  <a href="https://github.com/walidboulanouar/freefall/releases"><img src="https://img.shields.io/github/downloads/walidboulanouar/freefall/total?label=downloads" alt="Downloads of all releases"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/walidboulanouar/freefall" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
-  <img src="https://img.shields.io/badge/Windows-preview-0078D4" alt="Windows preview">
-  <img src="https://img.shields.io/badge/Linux-preview-555555" alt="Linux preview">
+  <a href="https://github.com/walidboulanouar/freefall/releases"><img src="https://img.shields.io/badge/Windows-preview-0078D4" alt="Windows preview"></a>
+  <a href="https://github.com/walidboulanouar/freefall/releases"><img src="https://img.shields.io/badge/Linux-preview-555555" alt="Linux preview"></a>
 </p>
 
 <p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
@@ -22,9 +24,22 @@
 
 Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Linux in preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+> **Official links**
+> - Website: [freefall.run](https://freefall.run), the only Freefall website we own.
+> - Code: [https://github.com/walidboulanouar/freefall](https://github.com/walidboulanouar/freefall). Downloads: only from its [Releases page](https://github.com/walidboulanouar/freefall/releases).
+> - Not ours: freefall.site, freefall.sh, freefallcheck.com and look-alike repos such as github.com/hawerjamon/freefall. Do not download from them or trust them.
+
+## Quickstart (Mac)
+
+1. **Install.** In Terminal, run `curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh`. It checks the download, installs Freefall.app and opens it. Or use the DMG ([below](#install)).
+2. **Set it up.** The Freefall window walks you through it: pick a model and paste its key (or pick **Demo**, no key), agree to what is sent and to whom, then turn on the permissions it asks for.
+3. **Use it.** Freefall lives in the menu bar, at the top right of your screen. Click its icon and type a request, or hold the talk shortcut (Control+Space by default) in any app and say it. Try "open Calculator". Press Esc twice to stop it at any time. No icon in sight (a full menu bar or the camera notch can hide it)? Open Freefall again from Applications or Spotlight and the same box opens.
+
+<!-- release: the first-run GIF goes here, recorded on a clean Mac (assets/freefall-first-run.gif) -->
+
 ## Install
 
-> **Security:** the only official downloads are the release assets at [https://github.com/walidboulanouar/freefall/releases](https://github.com/walidboulanouar/freefall/releases) and the one-line installer from [https://walidboulanouar.github.io/freefall](https://walidboulanouar.github.io/freefall/) (the `install.sh` command below) or [freefall.run](https://freefall.run). Check each download against the release's `SHA256SUMS` before you install it. Copies of this README elsewhere may point to other files: report a look-alike repo or site in [an issue](https://github.com/walidboulanouar/freefall/issues).
+> **Security, official downloads:** the only official downloads are the release assets at [https://github.com/walidboulanouar/freefall/releases](https://github.com/walidboulanouar/freefall/releases), the one-line installer from [https://walidboulanouar.github.io/freefall](https://walidboulanouar.github.io/freefall/) (the `install.sh` command below) or [freefall.run](https://freefall.run), and the other install commands in this README. Other repos or sites that use the Freefall name are not maintained by us. Every release file is built in CI and comes with `SHA256SUMS` and an SBOM: check each download against the release's `SHA256SUMS` before you install it ([how](#check-a-download)). Copies of this README elsewhere may point to other files: report a look-alike repo or site in [an issue](https://github.com/walidboulanouar/freefall/issues).
 
 Version 0.3.0 (17 Dec 2026) ships for Mac, Windows and Linux. Mac: macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest).
 
@@ -67,6 +82,26 @@ open app/build/Freefall.app
 
 Once is enough. The one-line installer skips this step: it checks the download against the release's `SHA256SUMS` first and only then clears the quarantine flag on Freefall.app.
 
+### Check a download
+
+Every file on the [releases page](https://github.com/walidboulanouar/freefall/releases) is built from the tagged source by the release workflow (`.github/workflows/release.yml`) on GitHub Actions. Each release also has `SHA256SUMS` (the SHA-256 of every file), `freefall-sbom.spdx.json` (an SPDX list of the dependencies) and a signed build provenance attestation for each file. The installers themselves are not code signed yet: the Mac app is ad-hoc signed (no Apple Developer ID, not notarized), and the Windows MSI and the Linux AppImage are unsigned.
+
+The one-line installer checks `SHA256SUMS` for you. For a file you downloaded yourself, download `SHA256SUMS` from the same release on the releases page into the same folder, then run:
+
+```bash
+shasum -a 256 -c --ignore-missing SHA256SUMS     # macOS: prints "Freefall-macOS.dmg: OK"
+sha256sum -c --ignore-missing SHA256SUMS         # Linux: prints "Freefall-linux-x86_64.AppImage: OK"
+```
+
+On Windows, in PowerShell, the hash from the first command must be the one on the line the second prints (upper or lower case does not matter):
+
+```powershell
+(Get-FileHash Freefall-windows-x64.msi -Algorithm SHA256).Hash
+Select-String -Path SHA256SUMS -Pattern Freefall-windows-x64.msi -SimpleMatch
+```
+
+`FAILED`, a different hash or no line for the file means it is not the file we released: delete it. With the [GitHub CLI](https://cli.github.com/) you can also check where a file was built: `gh attestation verify Freefall-macOS.dmg --repo walidboulanouar/freefall` passes only for a file built by this repository's workflows.
+
 The app starts its own brain. Before you pick anything, **See it work first** on the first page runs "scroll down" as a dry run: no model, no key, no permission; nothing is captured and nothing leaves your Mac. Onboarding then asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
 
 ### Install with an AI agent
@@ -85,7 +120,7 @@ Steps for you, in the Freefall window that opens:
 
 1. Pick a model and paste its key, or pick **Demo** (no key) or **Local** (Ollama on this Mac).
 2. Read what is sent and to whom, and accept.
-3. Turn on **Freefall** under System Settings > Privacy & Security > Screen & System Audio Recording, then Accessibility (on macOS 27.3 and later this page is called System & App Protection Override), then Microphone. After Screen Recording, choose **Quit & Reopen**.
+3. Turn on **Freefall** under System Settings > Privacy & Security > Screen & System Audio Recording, then Accessibility (on macOS 27.3 and later this page is called System & App Protection Override), then Microphone. After Screen Recording, choose **Quit & Reopen**. Drive and Live also need **Freefall** turned on under Privacy & Security > Input Monitoring.
 4. Hold the talk shortcut (⌃Space by default) and speak, or click the menu bar icon and type.
 
 Then the agent checks what Freefall.app itself is missing:
@@ -99,11 +134,17 @@ The app writes `readiness.json` when it opens and on every request (permissions,
 
 **Linux x86_64 preview.** The one-line installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
 
-To try the offline demo with a simulated screen, use two terminals. Start with no other Freefall brain running.
+The Demo model never acts: it runs in Dry run and Guide only, and is refused in Background and Drive, even with `--private` set to one app. To try the offline demo with a simulated screen, use two terminals. Start with no other Freefall brain running.
 
 1. Run `freefall brain --provider fake:demo --decider local` in the first terminal. Wait for `brain listening` and check that it says `provider=fake:demo`.
 2. Run `freefall client --fake --mode dry-run --text hi` in the second. Look for `ok=true` and a dry-run message. The `--fake` flag simulates the desktop. The first command selects the offline model.
 3. Press Ctrl+C in the first terminal to stop the brain.
+
+**Windows x64 preview.** Download `Freefall-windows-x64.msi` from the [releases page](https://github.com/walidboulanouar/freefall/releases/latest) and run it. It is not signed yet, so Windows SmartScreen may stop it first: choose **More info**, then **Run anyway**. It installs into Program Files, puts its `bin` folder on PATH and adds **Freefall** to the Start menu, which starts the brain and asks for tasks. The commands below work in a terminal opened after the install (an older one still has the old PATH). Start with no other Freefall brain running: close the Start menu Freefall window and its "Freefall brain" window first.
+
+1. Run `freefall-brain.cmd --provider fake:demo --decider local` in the first terminal. Wait for `brain listening`.
+2. Run `freefall-windows --fake --text hi` in the second. Look for `ok=true` and a dry-run message. The `--fake` flag simulates the desktop.
+3. Run `freefall doctor` to check your keys and models, then press Ctrl+C in the first terminal to stop the brain.
 
 **Python CLI.** With the Python CLI installed, run `freefall run --provider fake:demo --decider local --text hi`. If the demo's usual click falls outside the screenshot, it uses the center instead.
 
@@ -243,6 +284,7 @@ freefall notes remove Mail                                             # or: fre
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
+- **Missed audio.** Live warns you if it drops microphone audio because the connection can't keep up. Check what ran before repeating a request. `freefall bench live` records the number of dropped chunks in the run notes.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
@@ -444,6 +486,22 @@ The model adds its time to first token: 1.2 s median for Gemini 3.1 Flash Lite t
 
 Measured from the end of speech to feedback, the first action and the first answer: [BENCHMARKS.md](BENCHMARKS.md). The benchmark runs offline with no model or network (`make bench-speed`), and the page is rendered from the committed raw runs.
 
+## How we test
+
+Every number below comes from a command in this repository, so you can run it and check. A cell reads "not measured yet" until a release run has produced it; we do not fill in numbers by hand.
+
+| Test set | Model | Tasks passed | Time per step (p50) | Command |
+|---|---|---:|---:|---|
+| The 100-case macOS suite, in a clean macOS virtual machine | not measured yet | not measured yet | not measured yet | `python3 scripts/e2e_suite.py --backend tart --live --provider <model> --json` |
+| The 100-case suite, offline, with a scripted agent instead of a model | none | 100 of 100 | not a model number | `.venv/bin/python scripts/e2e_suite.py --agent scripted --check` |
+
+<!-- release: the real-task row (the tasks from a public video review, --tag video-review) goes back first in this table once the real set and its video-review group are on main -->
+
+- **What a pass means.** Each case ends with a check of the app's real state (a note exists with the right text, a setting is on, a page was saved), not with the model saying it is done. The offline scripted run checks the suite and Freefall's own loop, task list and waits; it says nothing about how well a model does.
+- **Time per step** is the median time of one step, from the screen picture the model plans on to the screen changing after the action (model time included), over every step of every case in the run. The `--json` summary prints it as `p50.step_ms`, next to `pass_rate`.
+- **Public CI.** Every change to main runs the tests on macOS, Windows and Linux: [CI on main](https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush).
+- **Safety rules.** What always asks first, how to stop it and what never leaves your Mac: [Safety](#safety) and [SECURITY.md](SECURITY.md).
+
 ## Freefall compared
 
 <p align="center">
@@ -554,6 +612,8 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 **What does `network (cache write failed)` mean in `freefall models`?** The list is fresh, but Freefall could not save it for offline use. Check that the `catalog` folder under your configured `data_dir` is writable, then retry with `--refresh`.
 
+**Are the GitHub stars real?** We never buy stars and never use bots to star, follow or comment.
+
 **Do I need Xcode?** No. The Command Line Tools build and test everything.
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
@@ -569,7 +629,20 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 - More providers and decision backends.
 - More models in the benchmarks. [BENCHMARKS.md](BENCHMARKS.md) has task success and median task time for three planners and the offline speed tests, with the raw runs; the Anthropic, Gemini, ChatGPT and Ollama routes are not measured yet.
 
+## Sponsors
+
+Freefall is free and MIT licensed. Its sponsors today:
+
+- [looot](https://looot.ai/?utm_source=freefall&utm_medium=readme&utm_campaign=sponsor&utm_content=readme-sponsors)
+- [instabox](https://instabox.sh) by InsForge: cloud macOS, Windows, Linux and GPU sandboxes for testing
+
+[SPONSORS.md](SPONSORS.md) lists every sponsor and how to become one.
+
+We welcome support with model credits, compute and test machines, CI/CD, security and code review. To offer something, open a [Sponsor Freefall](https://github.com/walidboulanouar/freefall/issues/new?template=sponsor.yml) issue. It is public, so leave out anything private and tell us how to reach you.
+
 ## Contributing
+
+**We review PRs that show their work:** your agent log, a short demo video, before and after proof, and a real bug, speed, accuracy or safety gain. The rules: [What a PR needs](CONTRIBUTING.md#what-a-pr-needs).
 
 Pull requests are welcome. Tests run offline with no network and no real input. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the rules that keep this safe to run on people's machines.
 

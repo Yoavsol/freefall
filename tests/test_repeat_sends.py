@@ -152,6 +152,29 @@ def test_a_send_button_click_is_a_send():
     assert len(asked) == 1 and "sends again" in asked[0][1]
 
 
+def test_a_click_whose_smallest_element_is_a_hidden_send_is_a_send():
+    """The click lands on a visible row, but the smallest element at the point
+    is a "Send" button out of view (`offscreen`), which main listed as a row:
+    the second such click asks before it sends again."""
+    from freefall.elements import parse_table
+
+    row = dict(n=1, role="AXRow", title="Sam", x=0, y=0, w=400, h=200)
+    send = dict(role="AXButton", title="Send", x=90, y=90, w=20, h=20)
+
+    class Store:
+        def for_frame(self, w, h):
+            return parse_table(dict(table="t1", frame_seq=1, frame=[w, h], elements=[row], offscreen=[send]))
+
+        async def wait_for(self, seq, w, h, timeout=None):
+            return self.for_frame(w, h)
+
+    brain, _, asked, _ = _brain(['type "a"\nclick 100 100\n', 'type "b"\nclick 100 100\n'], max_turns=2)
+    brain.elements = Store()
+    brain.notes_app = lambda: "WhatsApp"
+    asyncio.run(brain.run("tell Sam it works"))
+    assert len(asked) == 1 and "sends again" in asked[0][1], asked
+
+
 def test_return_in_a_search_field_is_not_a_send():
     brain, _, asked, _ = _brain(['type "a"\npress return\n', 'type "b"\npress return\n'], max_turns=2)
     brain._focused = lambda: [{"role": "AXSearchField", "title": "Search"}]
@@ -499,6 +522,33 @@ def test_space_in_a_field_named_for_sending_is_not_a_send():
     assert asked == []
 
 
+def test_an_unacknowledged_send_counts_as_sent():
+    """A send the app never acknowledged may have gone out: the next send
+    in a later turn asks as a second send."""
+    from freefall.act.executor import ExecResult
+    from freefall.brain.loop import NO_ACKNOWLEDGEMENT
+
+    brain, backend, asked, _ = _brain([_whatsapp_turn(0), _whatsapp_turn(1)], max_turns=2)
+    brain.stops_on_refused_line = False  # go on to the next turn after the unknown line
+    execute = brain.executor.execute
+    unacknowledged = []
+
+    async def run(cmd, frame):
+        if cmd.verb == "press" and not unacknowledged:
+            unacknowledged.append(cmd.as_written)
+            return ExecResult(cmd, error=NO_ACKNOWLEDGEMENT)
+        return await execute(cmd, frame)
+
+    brain.executor.execute = run
+    asyncio.run(brain.run(WHATSAPP))
+    assert unacknowledged == ["press return"]
+    # The text typed before it is still pending, so the next turn's click on
+    # a chat row is a send too: each asks as a second send after turn 1.
+    assert [line for line, _ in asked][-1] == "press return", asked
+    assert asked and all("sends again" in why and "turn 1" in why for _, why in asked), asked
+    assert _returns(backend) == 0  # the unacknowledged one was not posted here; the next was refused
+
+
 # Verdict.force also marks credentials, signatures and payments,
 # which ask with confirmations off. Only a resend says "not sent again".
 def test_a_refused_payment_is_not_called_a_second_send():
@@ -841,98 +891,165 @@ def test_a_check_for_the_launcher_that_fails_counts_the_send(monkeypatch):
     assert len(asked) == 1 and "already sent in turn 1" in asked[0][1], asked
 
 
-# A mail goes out with Send or a send shortcut. Return there takes a suggested
-# recipient or starts a new line, but it counted as a send: the first Send
-# asked as a second one, and a no stopped the task with nothing sent.
-SEND = {"role": "AXButton", "title": "Send", "x": 90, "y": 90, "w": 20, "h": 20}
+# An email body (public #2989): a typed line break or a plain Return there is a
+# new line, not a send; the first click on Send never asks about a repeat.
+MAIL_BODY = {"role": "AXTextArea", "title": "Message body"}
+SEND_BUTTON = {"role": "AXButton", "title": "Send"}
+EMAIL = "email Sam that it works"
+
+
+def _mail(turns, front="Mail", body=MAIL_BODY, **cfg):
+    brain, backend, asked, ks = _brain(list(turns), max_turns=len(turns), **cfg)
+    brain.frontmost_app = lambda: front
+    brain._focused = lambda: [body]
+    brain._hit = lambda x, y: SEND_BUTTON if (x, y) == (100, 100) else None
+    asyncio.run(brain.run(EMAIL))
+    return brain, asked
+
+
+@pytest.mark.parametrize("confirmations", [False, True])
+def test_line_breaks_in_an_email_body_are_not_a_send(confirmations):
+    brain, asked = _mail(
+        ['type "Hi Sam,\\n\\nIt works."\n', "click 100 100\n"], answers=(True, True), confirmations=confirmations
+    )
+    assert not [a for a in asked if "sends again" in a[1]], asked
+    assert len(brain._sent) == 1, brain._sent  # the click on Send, once
+
+
+def test_a_gmail_body_in_a_browser_is_an_email_body():
+    gmail = {"role": "AXTextArea", "title": "Message Body"}
+    brain, asked = _mail(['type "Hi Sam,\\nIt works."\n', "click 100 100\n"], front="Google Chrome", body=gmail)
+    assert not [a for a in asked if "sends again" in a[1]], asked
+
+
+def test_a_plain_return_in_an_email_body_is_not_a_send():
+    _, asked = _mail(['type "Hi Sam,"\npress return\ntype "It works."\n', "click 100 100\n"])
+    assert not [a for a in asked if "sends again" in a[1]], asked
+
+
+def test_a_second_send_of_the_email_still_asks():
+    _, asked = _mail(['type "Hi Sam,\\nIt works."\nclick 100 100\n', "click 100 100\n"])
+    assert len(asked) == 1 and "sends again" in asked[0][1], asked
+
+
+def test_cmd_return_in_an_email_body_still_sends():
+    """Gmail, Outlook and Spark send with Cmd+Return from the body."""
+    _, asked = _mail(['type "Hi Sam"\npress cmd+return\n', 'type "again"\npress cmd+return\n'])
+    assert len(asked) == 1 and "sends again" in asked[0][1], asked
+
+
+def test_mails_send_shortcut_counts_as_a_send():
+    """Mail's Cmd+Shift+D twice: the second email asks first (public #2989)."""
+    _, asked = _mail(["press cmd+shift+d\n", 'type "again"\npress cmd+shift+d\n'])
+    assert len(asked) == 1 and "sends again" in asked[0][1], asked
+
+
+def test_cmd_shift_d_outside_a_mail_app_is_no_send():
+    _, asked = _mail(["press cmd+shift+d\n", "press cmd+shift+d\n"], front="Google Chrome", body=UNNAMED_BOX)
+    assert not [a for a in asked if "sends again" in a[1]], asked
 
 
 @pytest.mark.parametrize(
-    "app, field, line",
+    "front, box",
     [
-        ("Mail", {"role": "AXTextField", "title": "To:"}, 'type "Sam"\npress return\n'),
-        ("Mail", {"role": "AXTextArea"}, 'type "Hi Sam,\\n\\nIt works."\n'),
-        ("Google Chrome", {"role": "AXComboBox", "label": "To recipients"}, 'type "Sam"\npress return\n'),
-        ("Google Chrome", {"role": "AXTextArea", "label": "Message Body"}, 'type "Hi Sam,\\n\\nIt works."\n'),
+        ("Slack", {"role": "AXTextArea", "title": "Message #general"}),
+        ("Messages", {"role": "AXTextArea", "title": "iMessage"}),
+        ("Slack", {"role": "AXTextArea", "title": "Message body"}),  # a chat app, whatever the field's name
+        ("Google Chrome", {"role": "AXTextArea", "title": "Chat", "id": "chat-body"}),  # id and help do not count
+        ("Google Chrome", {"role": "AXTextField", "title": "Subject"}),  # a web form's subject may submit it
+        ("Spark", {"role": "AXTextArea", "title": "Comment"}),  # Spark team comments: Return sends
+        ("Thunderbird", {"role": "AXTextArea"}),  # its chat tab: an unnamed area is no body there
+        ("Mail", None),
     ],
 )
-def test_the_first_send_of_a_mail_is_not_a_second_one(app, field, line):
-    brain, _, asked, _ = _brain([line, "click 100 100\n"], max_turns=2)
-    brain.frontmost_app = lambda: app
-    brain._focused = lambda: [field]
-    brain._hit = lambda x, y: SEND
-    asyncio.run(brain.run("email Sam that it works"))
-    assert asked == []
+def test_return_elsewhere_still_counts_as_a_send(front, box):
+    """A chat composer, a one-line field and an unknown focus keep the
+    earlier rule: a typed line break there is a send."""
+    brain, _, asked, _ = _brain(['type "Hi\\n"\n', 'type "again\\n"\n'], max_turns=2)
+    brain.frontmost_app = lambda: front
+    brain._focused = lambda: [box] if box else []
+    asyncio.run(brain.run(EMAIL))
+    assert len(asked) == 1 and "already sent in turn 1" in asked[0][1], asked
 
 
-@pytest.mark.parametrize(
-    "app, field, send",
-    [
-        ("Mail", "Message Body", "press cmd+shift+d"),
-        ("Mail", "Message Body", "press cmd+return"),
-        ("Mail", "Message Body", "hold cmd\npress return\nrelease cmd"),
-        ("Mail", "Message Body", "press rightcmd+return"),
-        ("Mail", "Message Body", "press rightctrl+enter"),
-        ("Mail", "Message Body", "hold rightcmd\npress return\nrelease rightcmd"),
-        ("Mail", "Message Body", "click 100 100"),
-        ("Gmail", "Message Sam", "press return"),
-        ("Outlook", "Type a message", "press return"),
-        ("Spark", "Write a comment", "press return"),
-        ("Google Chrome", "Message Body", "press cmd+return"),
-        ("Google Chrome", "Message Body Shop", "press return"),  # a chat with a shop, not a mail
-    ],
-)
-def test_a_second_send_still_asks_however_it_is_sent(app, field, send):
-    brain, _, asked, _ = _brain([f'type "it works"\n{send}\n', f'type "it works!"\n{send}\n'], max_turns=2)
-    brain.frontmost_app = lambda: app
-    brain._focused = lambda: [{"role": "AXTextArea", "label": field}]
-    brain._hit = lambda x, y: SEND
-    asyncio.run(brain.run("email Sam that it works"))
-    assert len(asked) == 1 and "sends again" in asked[0][1]
+def test_a_mail_body_check_that_fails_counts_the_send(monkeypatch):
+    import freefall.brain.loop as loop
 
+    class Broken:
+        def search(self, text):
+            raise RuntimeError("cannot read the app name")
 
-def test_tab_to_an_unknown_send_button_in_mail_asks_before_the_second_return():
-    # Tab leaves the body. The planner cannot name the next control.
-    turn = 'click 100 100\ntype "{msg}"\npress tab\npress return\n'
-    brain, backend, asked, _ = _brain([turn.format(msg="hi"), turn.format(msg="hi again")], max_turns=2)
+        def sub(self, repl, text):
+            raise RuntimeError("cannot read the app name")
+
+    monkeypatch.setattr(loop, "MAIL_APPS", Broken())
+    brain, _, asked, _ = _brain(['type "Hi\\n"\n', 'type "again\\n"\n'], max_turns=2)
     brain.frontmost_app = lambda: "Mail"
-    brain._hit = lambda x, y: {"role": "AXTextArea", "title": "Message Body"}
-    asyncio.run(brain.run("email Sam"))
+    brain._focused = lambda: [{"role": "AXTextArea"}]
+    asyncio.run(brain.run(EMAIL))
+    assert len(asked) == 1 and "already sent in turn 1" in asked[0][1], asked
+
+
+@pytest.mark.parametrize(
+    "front, box",
+    [
+        ("Mail", {"role": "AXTextField", "title": "To:"}),
+        ("Mail", {"role": "AXTextField", "title": "Subject"}),
+        ("Mail", {"role": "AXWebArea"}),  # the body, unnamed
+        ("Microsoft Outlook", {"role": "AXTextArea"}),
+        ("Google Chrome", {"role": "AXTextField", "title": "To recipients"}),
+        ("Google Chrome", {"role": "AXTextArea", "label": "Message Body"}),
+        ("Google Chrome", {"role": "AXTextArea", "label": "Message body, press Alt+F10 to exit"}),
+        ("Google Chrome", {"role": "AXComboBox", "label": "CC recipients"}),
+        ("Google Chrome", {"role": "AXComboBox", "label": "BCC recipients"}),
+    ],
+)
+def test_return_in_an_emails_fields_is_not_a_send(front, box):
+    """Return accepts a recipient, leaves the subject or starts a line; the
+    click on Send after it is the first send (public #2989)."""
+    _, asked = _mail(['type "sam@example.com\\n"\n', "click 100 100\n"], front=front, body=box)
+    assert not [a for a in asked if "sends again" in a[1]], asked
+
+
+def test_shift_return_in_an_email_body_is_not_a_send():
+    _, asked = _mail(['type "Hi Sam,"\npress shift+return\ntype "It works."\n', "click 100 100\n"])
+    assert not [a for a in asked if "sends again" in a[1]], asked
+
+
+@pytest.mark.parametrize("modifier", ["rightcmd", "rightctrl"])
+def test_held_right_modifier_and_return_in_the_body_count_as_a_send(modifier):
+    send = f"hold {modifier}\npress return\nrelease {modifier}\n"
+    _, asked = _mail([send, send])
+    assert len(asked) == 1 and "sends again" in asked[0][1], asked
+
+
+@pytest.mark.parametrize("control", [None, {"role": "AXButton"}, {"role": "AXGroup"}])
+@pytest.mark.parametrize("prefix", ["", "press tab\n"])
+def test_second_return_on_an_unknown_control_in_mail_asks(control, prefix):
+    brain, backend, asked, _ = _brain([prefix + "press return\n"] * 2, max_turns=2)
+    brain.frontmost_app = lambda: "Mail"
+    brain.client_focus = lambda: control
+    asyncio.run(brain.run(EMAIL))
     assert [line for line, _ in asked] == ["press return"] and "sends again" in asked[0][1]
     assert _returns(backend) == 1
 
 
-def test_tab_to_send_an_existing_draft_without_typing():
-    brain, backend, asked, _ = _brain(["press tab\npress return\n", "click 100 100\n"], max_turns=2)
-    brain.frontmost_app = lambda: "Mail"
-    brain._hit = lambda x, y: SEND
-    asyncio.run(brain.run("send the draft"))
-    assert _returns(backend) == 1
-    assert [line for line, _ in asked] == ["click 100 100"] and "sends again" in asked[0][1]
+def test_held_cmd_shift_then_d_is_mails_send_shortcut():
+    _, asked = _mail(["hold cmd\nhold shift\npress d\nrelease all\n", "press cmd+shift+d\n"])
+    assert len(asked) == 1 and "sends again" in asked[0][1], asked
 
 
-@pytest.mark.parametrize(
-    "target, repeats",
-    [
-        ({"role": "AXButton"}, True),
-        ({"role": "AXTextArea", "title": "Message Body"}, False),
-        ({"role": "AXTextField", "title": "To:"}, False),
-        ({"role": "AXButton", "title": "Cancel"}, False),
-    ],
-)
-def test_return_after_tab_uses_the_next_turn_focus_report(target, repeats):
-    brain, backend, asked, _ = _brain(['type "Sam"\npress tab\n', "press return\n", "click 100 100\n"])
-    brain.frontmost_app = lambda: "Mail"
-    brain.client_focus = lambda: target
-    brain._hit = lambda x, y: SEND
-    asyncio.run(brain.run("email Sam"))
-    assert _returns(backend) == 1
-    assert [line for line, _ in asked] == (["click 100 100"] if repeats else [])
+def test_outlooks_alt_s_on_windows_counts_as_a_send(monkeypatch):
+    brain_host.as_brain_host(monkeypatch, "windows")
+    _, asked = _mail(["press alt+s\n", "press alt+s\n"], front="OUTLOOK.EXE", platform="windows")
+    assert len(asked) == 1 and "sends again" in asked[0][1], asked
 
 
-def test_the_send_shortcut_of_mail_sends_nothing_in_another_app():
-    """Cmd+Shift+D opens the Desktop in Finder."""
-    brain, _, asked, _ = _brain(["press cmd+shift+d\n", "press cmd+shift+d\nclick 10 10\n"], max_turns=2)
-    brain.frontmost_app = lambda: "Finder"
-    asyncio.run(brain.run("find the report to send to Sam"))
-    assert asked == []
+def test_a_chat_app_the_model_opened_keeps_a_field_named_to_counting():
+    """Private mode may not report the app in front: the app the model opened
+    still rules the mail fields out."""
+    brain, _, asked, _ = _brain(['open "Slack"\ntype "Hi\\n"\n', 'type "again\\n"\n'], max_turns=2)
+    brain.frontmost_app = lambda: None
+    brain._focused = lambda: [{"role": "AXTextField", "title": "To"}]
+    asyncio.run(brain.run(EMAIL))
+    assert len(asked) == 1 and "already sent in turn 1" in asked[0][1], asked

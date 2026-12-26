@@ -262,9 +262,9 @@ pub fn start_with<S>(
 /// Whether a failed start that sent `token` should be tried once more
 /// without it: the portal may refuse a stale token outright instead of
 /// showing its dialog. A cancelled dialog is the user's answer and is never
-/// asked again in the same run.
+/// asked again in the same run, nor is a picker nobody answered in time.
 pub fn retry_without_token(sent_token: bool, error: &str) -> bool {
-    sent_token && !error.contains("cancelled")
+    sent_token && !error.contains("cancelled") && !error.contains(crate::portal::PICKER_TIMED_OUT)
 }
 
 #[cfg(test)]

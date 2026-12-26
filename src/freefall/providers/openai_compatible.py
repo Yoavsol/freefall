@@ -20,6 +20,13 @@ OLLAMA_PORT = 11434
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 
 
+def _requires_unit_temperature(model: str) -> bool:
+    # Moonshot's Kimi models (kimi-k2.5 and later, also as moonshotai/kimi-*
+    # on OpenRouter) answer HTTP 400 "only 1 is allowed" to any other value.
+    leaf = model.rsplit("/", 1)[-1].lower()
+    return leaf.startswith("kimi-")
+
+
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
     out: list[dict] = [{"role": m.role, "content": m.content} for m in messages]
     if images:
@@ -35,7 +42,7 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         "messages": out,
         "stream": True,
         "max_tokens": max_tokens,
-        "temperature": 0.2,
+        "temperature": 1 if _requires_unit_temperature(model) else 0.2,
         "stream_options": {"include_usage": True},
     }
 
@@ -117,6 +124,9 @@ class OpenAICompatibleProvider:
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
+                cost = usage.get("cost")
+                if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+                    self.timing.cost_usd = float(cost)
         self.timing.mark_done()
 
 

@@ -9,10 +9,10 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use zbus::blocking::Connection;
@@ -36,11 +36,14 @@ type Options<'a> = HashMap<&'a str, Value<'a>>;
 pub struct Portal {
     conn: Connection,
     tokens: u32,
+    /// While a start's picker steps run: when the user's time is up
+    /// (`portal::PICKER_TIMEOUT`, one wait for all of them).
+    picker_until: Option<Instant>,
 }
 
 /// A portal method call itself (not the user's answer) must not hang.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a Response may take: the user may be looking at a picker.
+/// How long any other Response may take (the GlobalShortcuts dialog).
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl Portal {
@@ -50,7 +53,28 @@ impl Portal {
             .method_timeout(CALL_TIMEOUT)
             .build()
             .map_err(e)?;
-        Ok(Portal { conn, tokens: 0 })
+        Ok(Portal {
+            conn,
+            tokens: 0,
+            picker_until: None,
+        })
+    }
+
+    /// Drive mode needs RemoteDesktop; say so before any picker opens when
+    /// the portal has none (xdg-desktop-portal-hyprland). Other errors are
+    /// left to the calls that follow.
+    fn require_remote_desktop(&self) -> Result<(), String> {
+        let asked = self.conn.call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(RD, "version"),
+        );
+        match asked {
+            Err(err) if portal::no_such_interface(&err.to_string()) => Err(portal::no_remote_desktop()),
+            _ => Ok(()),
+        }
     }
 
     fn token(&mut self) -> String {
@@ -99,16 +123,13 @@ impl Portal {
         self.conn
             .call_method(Some(DESTINATION), OBJECT, Some(iface), method, body)
             .map_err(e)?;
-        let msg = match answered.recv_timeout(RESPONSE_TIMEOUT) {
-            Ok(Some(msg)) => msg,
-            Ok(None) => return Err("the portal went away".into()),
-            Err(_) => {
-                return Err(format!(
-                    "the portal did not answer {method} within {} s",
-                    RESPONSE_TIMEOUT.as_secs()
-                ));
-            }
-        };
+        let wait = portal::response_wait(self.picker_until, Instant::now(), RESPONSE_TIMEOUT);
+        let msg = portal::wait_response(&answered, wait, method, self.picker_until.is_some()).inspect_err(|_| {
+            // Take the dialog away: the run is ending without an answer. No
+            // reply is awaited: a portal busy with its picker may answer
+            // nothing until the picker closes.
+            close_request(&self.conn, proxy.path());
+        })?;
         let (code, results): (u32, HashMap<String, OwnedValue>) = msg.body().deserialize().map_err(e)?;
         portal::response(code)?;
         Ok(results)
@@ -140,9 +161,18 @@ impl Portal {
     /// saved restore token for this kind of session still works (public
     /// #2608, `restore`).
     pub fn start(mut self, private: Option<&str>, remote: bool) -> Result<PortalSession, String> {
+        if remote {
+            self.require_remote_desktop()?;
+        }
         let key = restore::Key::new(remote, private);
         let store = restore::store_for(&key);
         let (session, restored) = restore::start_with(store.as_ref(), &key, |token| {
+            // The portal may show its picker (always without a saved choice,
+            // and when the desktop refuses one): say so before waiting on it.
+            println!(
+                "{}",
+                portal::picker_line(private, remote, token.is_some(), portal::PICKER_TIMEOUT)
+            );
             self.start_once(private.is_some(), remote, token)
         })?;
         // A remembered window skips the picker: say which, and how to pick again.
@@ -163,7 +193,9 @@ impl Portal {
         restore_token: Option<&str>,
     ) -> Result<(PortalSession, Option<String>), String> {
         let session = self.create_session(if remote { RD } else { SC })?;
+        self.picker_until = Some(Instant::now() + portal::PICKER_TIMEOUT);
         let started = self.select_and_start(&session, private, remote, restore_token);
+        self.picker_until = None;
         if started.is_err() {
             // A session left open would keep its grant (and an indicator).
             close_session(&self.conn, &session);
@@ -208,13 +240,15 @@ impl Portal {
             o
         };
         let token = self.token();
-        if self
-            .request(SC, "SelectSources", &token, &(&handle, sources(&token, true)))
-            .is_err()
-        {
-            // Some backends do not offer an embedded cursor: ask without it.
-            let token = self.token();
-            self.request(SC, "SelectSources", &token, &(&handle, sources(&token, false)))?;
+        match self.request(SC, "SelectSources", &token, &(&handle, sources(&token, true))) {
+            Ok(_) => {}
+            // Some backends do not offer an embedded cursor: ask without it,
+            // but never reopen a picker the user cancelled or left unanswered.
+            Err(err) if portal::retry_without_cursor(&err) => {
+                let token = self.token();
+                self.request(SC, "SelectSources", &token, &(&handle, sources(&token, false)))?;
+            }
+            Err(err) => return Err(err),
         }
         let token = self.token();
         let mut o = Options::new();
@@ -258,6 +292,18 @@ fn add_restore(o: &mut Options<'_>, remote: bool, step: restore::Step, token: Op
             restore::Opt::Str(s) => Value::from(s),
         };
         o.insert(k, v);
+    }
+}
+
+/// Request.Close on `path`, sent without waiting for a reply.
+fn close_request(conn: &Connection, path: &ObjectPath<'_>) {
+    let msg = zbus::message::Message::method_call(path.clone(), "Close")
+        .and_then(|b| b.destination(DESTINATION))
+        .and_then(|b| b.interface("org.freedesktop.portal.Request"))
+        .and_then(|b| b.with_flags(zbus::message::Flags::NoReplyExpected))
+        .and_then(|b| b.build(&()));
+    if let Ok(msg) = msg {
+        let _ = conn.send(&msg);
     }
 }
 
@@ -515,15 +561,62 @@ impl Capture for PortalCapture {
 // ------------------------------------------------------------------ drive-mode input
 
 /// RemoteDesktop portal input for drive mode (the user allowed it in the
-/// compositor's dialog).
+/// compositor's dialog). Tracks what the agent holds and lets go of it on a
+/// stop.
 pub struct RemoteInput {
     session: Rc<PortalSession>,
+    /// Private mode: the stream is the picked window, so points are already
+    /// relative to it.
+    private: bool,
+    held: Held,
 }
 
 impl RemoteInput {
-    pub fn new(session: Rc<PortalSession>) -> Self {
-        RemoteInput { session }
+    pub fn new(session: Rc<PortalSession>, private: bool) -> Self {
+        RemoteInput {
+            session,
+            private,
+            held: Held::default(),
+        }
     }
+
+    fn release_with(&mut self, events_for: fn(&Held) -> Vec<PlannedEvent>) -> Result<Vec<String>, String> {
+        let (session, private) = (&self.session, self.private);
+        input::release_with(&mut self.held, events_for, |event| send_event(session, private, event))
+    }
+}
+
+/// Post one planned event through the RemoteDesktop portal.
+fn send_event(s: &PortalSession, private: bool, event: &PlannedEvent) -> Result<(), String> {
+    let handle = ObjectPath::from(&s.handle);
+    let origin = s.stream.origin(private);
+    for op in input::ops(std::slice::from_ref(event))? {
+        match op {
+            Op::Motion { x, y } => s.notify(
+                "NotifyPointerMotionAbsolute",
+                &(&handle, Options::new(), s.stream.node, x - origin[0], y - origin[1]),
+            )?,
+            Op::Button { button, press } => s.notify(
+                "NotifyPointerButton",
+                &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
+            )?,
+            Op::Scroll { x_button, count } => {
+                let axis: u32 = if x_button >= 6 { 1 } else { 0 };
+                let steps = if x_button == 4 || x_button == 6 {
+                    -(count as i32)
+                } else {
+                    count as i32
+                };
+                s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?
+            }
+            Op::Key { keysym, press } => s.notify(
+                "NotifyKeyboardKeysym",
+                &(&handle, Options::new(), keysym as i32, press as u32),
+            )?,
+            Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
+        }
+    }
+    Ok(())
 }
 
 impl Input for RemoteInput {
@@ -540,42 +633,20 @@ impl Input for RemoteInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
-        let s = &self.session;
-        let handle = ObjectPath::from(&s.handle);
-        let origin = s.stream.position.unwrap_or([0, 0]);
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => s.notify(
-                    "NotifyPointerMotionAbsolute",
-                    &(
-                        &handle,
-                        Options::new(),
-                        s.stream.node,
-                        x - origin[0] as f64,
-                        y - origin[1] as f64,
-                    ),
-                )?,
-                Op::Button { button, press } => s.notify(
-                    "NotifyPointerButton",
-                    &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
-                )?,
-                Op::Scroll { x_button, count } => {
-                    let axis: u32 = if x_button >= 6 { 1 } else { 0 };
-                    let steps = if x_button == 4 || x_button == 6 {
-                        -(count as i32)
-                    } else {
-                        count as i32
-                    };
-                    s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?
-                }
-                Op::Key { keysym, press } => s.notify(
-                    "NotifyKeyboardKeysym",
-                    &(&handle, Options::new(), keysym as i32, press as u32),
-                )?,
-                Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
-            }
-        }
-        Ok("hid-events")
+        let (session, private) = (&self.session, self.private);
+        input::drive_post(&mut self.held, events, |event| send_event(session, private, event))
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        self.release_with(Held::release_events)
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        self.release_with(Held::let_go_events)
     }
 }
 

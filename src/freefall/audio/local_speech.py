@@ -19,15 +19,17 @@ import hashlib
 import importlib.metadata
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
@@ -186,6 +188,20 @@ def is_local(spec: str) -> bool:
     return spec in MODELS
 
 
+# The loopback Whisper server's vendor name (stt.LocalWhisper).
+LOCAL_VENDOR = "whisper-local"
+
+
+def voice_stays_local(config) -> bool:
+    """True when speech-to-text is the loopback Whisper server or a speech
+    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
+    streams the mic to its model, is refused then. Here, not in stt, so the
+    brain can say it in session.created before the speech clients load."""
+    from ..config import split_spec
+
+    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+
+
 def models_root() -> Path:
     root = os.environ.get("FREEFALL_MODELS_DIR")
     if root:
@@ -244,9 +260,31 @@ def downloaded(exclude: str = "") -> str | None:
 def installed(spec: str) -> bool:
     """Sizes only: the hashes were checked when the files were written."""
     folder = model_dir(spec)
-    return all(
-        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
-    )
+    for name, (_, size, _) in MODELS[spec].files.items():
+        # A concurrent removal can race separate checks for type and size.
+        try:
+            info = (folder / name).stat()
+        except OSError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+            return False
+    return True
+
+
+def ca_problem() -> str | None:
+    """httpx loads SSL_CERT_FILE, or else SSL_CERT_DIR, when it builds a
+    client, so a path that is not there fails every download. One line that
+    names the variable and the path, or None."""
+    for var, exists in (("SSL_CERT_FILE", os.path.isfile), ("SSL_CERT_DIR", os.path.isdir)):
+        path = os.environ.get(var)
+        if path:
+            if exists(path):
+                return None
+            return (
+                f"{var} names {path}, which does not exist. "
+                f"Point {var} at your CA certificates or unset it, then try again."
+            )
+    return None
 
 
 def install(
@@ -258,6 +296,8 @@ def install(
 ) -> Path:
     """Copy or download the model. A file appears under its name only after
     its hash matched, so a stopped download never looks installed."""
+    import httpx  # only a download needs it; the brain imports this module at start
+
     model = MODELS[spec]
     folder = model_dir(spec)
     try:
@@ -266,7 +306,30 @@ def install(
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
     done = 0
-    client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    client = http
+
+    def connect() -> httpx.Client:
+        # Built only when a file needs a download: an install from local
+        # copies never reads the CA settings or touches the network.
+        nonlocal client
+        if client is None:
+            if why := ca_problem():
+                raise LocalSpeechError(why)
+            try:
+                client = httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+            except OSError as exc:  # ssl.SSLError too: a CA file it cannot read
+                raise LocalSpeechError(
+                    f"Cannot load the CA certificates for the download ({type(exc).__name__}). "
+                    "Check SSL_CERT_FILE and SSL_CERT_DIR, then try again."
+                ) from exc
+            except (ValueError, ImportError, httpx.InvalidURL) as exc:  # proxy settings, SOCKS without socksio
+                raise LocalSpeechError(
+                    f"Cannot start the download ({type(exc).__name__}). Check your proxy settings, then try again."
+                ) from exc
+        return client
+
+    if copies is not None:
+        copies = tuple(copies)  # read for every file, so a one-shot iterator must not run out
     try:
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
@@ -303,7 +366,7 @@ def install(
             try:
                 ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
                 for revision in () if ok else revisions:
-                    with client.stream(
+                    with connect().stream(
                         "GET", f"https://huggingface.co/{model.repo}/resolve/{revision}/{remote}"
                     ) as resp:
                         if resp.status_code == 404:
@@ -327,7 +390,7 @@ def install(
     except OSError as exc:
         raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
     finally:
-        if http is None:
+        if http is None and client is not None:
             client.close()
     return folder
 
@@ -352,9 +415,10 @@ def language(supported: tuple[str, ...]) -> str:
             wanted += list(NSLocale.preferredLanguages())
         except ImportError:
             pass
-    wanted.append(os.environ.get("LANG", ""))
+    wanted.append(os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG", ""))
     for tag in wanted:
-        code = tag.replace("_", "-").split("-")[0].lower()
+        locale_tag = tag.partition(".")[0].partition("@")[0]
+        code = locale_tag.replace("_", "-").split("-")[0].lower()
         if code in supported:
             return code
     return supported[0]

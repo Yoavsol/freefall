@@ -6,7 +6,7 @@ working-directory file may not set keys, endpoints or safety settings
 (CWD_CONFIG_UNTRUSTED).
 
 API keys are never stored in config. Config only names the environment
-variable that holds each key, so `secret-run exec --use NAME` style injection
+variable that holds each key, so a tool that injects keys into the environment
 works without the key touching disk.
 """
 
@@ -144,6 +144,34 @@ def _is_loopback(host: str | None) -> bool:
     return ip.is_loopback
 
 
+# The local-network ranges of the app's brain-URL rules (BrainLaunch.hostKind):
+# RFC 1918, IPv4 link-local, IPv6 unique-local and link-local.
+_LAN_NETS = tuple(
+    ipaddress.ip_network(n)
+    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10")
+)
+
+
+def host_kind(host: str | None) -> str:
+    """ "loopback", "lan" or "remote", by the same rules as the app's brain URL
+    (BrainLaunch.hostKind): loopback is `_is_loopback`; LAN is a private,
+    link-local or unique-local address literal, or a `NAME.local` name. Any
+    other name may resolve anywhere, so it is remote, as are 0.0.0.0 and ::."""
+    if _is_loopback(host):
+        return "loopback"
+    name = (host or "").strip("[]").lower().rstrip(".")
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        label = name.removesuffix(".local")
+        if name.endswith(".local") and label and all(c.isascii() and (c.isalnum() or c in "-.") for c in label):
+            return "lan"
+        return "remote"
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return "lan" if any(ip in n for n in _LAN_NETS) else "remote"
+
+
 def ws_proxy(url: str) -> bool | None:
     """`proxy=` for websockets' connect: None (direct) for a loopback host, so
     a local server never sends its key and frames through a proxy (as the
@@ -193,7 +221,7 @@ class Config:
     max_edge: int = 1280
     fps: float = 4.0
     jpeg_quality: int = 70
-    change_threshold: float = 1.5  # mean abs diff (0..255) on a small gray thumbnail
+    change_threshold: float = 1.5  # mean abs diff (0..255) on a small gray thumbnail; 4x this for one 4x4 cell
     heartbeat_s: float = 2.0  # keep a frame at least this often even if unchanged
     ring_size: int = 8
     display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)
@@ -282,7 +310,8 @@ class Config:
     # OpenAI-compatible servers (openai-compatible, lmstudio, vllm, and
     # ollama with thinking kept on): sent as `reasoning_effort` when set, e.g.
     # "none" to turn thinking off on a server that thinks by default. "" =
-    # not sent. OpenRouter, DeepSeek and Vercel never send it.
+    # not sent. OpenRouter, DeepSeek and Vercel never send it. One of
+    # REASONING_EFFORTS; anything else is a config error at load time.
     reasoning_effort: str = ""
 
     # storage
@@ -467,6 +496,13 @@ def _coerce(current: Any, raw: str, env: str = "") -> Any:
     return raw
 
 
+# The reasoning_effort values OpenAI-compatible servers know: OpenAI's
+# (none, minimal, low, medium, high, xhigh), which Ollama, vLLM and LM Studio
+# take a subset of. A typo would otherwise reach the server on every turn and
+# fail there (HTTP 400) or be ignored without a word.
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+
+
 class ConfigError(ValueError):
     """A config file could not be opened or parsed."""
 
@@ -614,6 +650,59 @@ def load_config(
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    # Capture settings with a range: an fps of 0 or less makes the capturer
+    # sleep for its floor period, a quality outside 1-100 is silently ignored
+    # by the encoder, a max_edge below 1 shrinks every frame to a single pixel
+    # and a negative display index names no screen. Each one degraded capture
+    # without a word, so each is refused where the other bounds are checked.
+    if not (math.isfinite(cfg.fps) and cfg.fps > 0):
+        raise ConfigError(f"fps must be greater than 0, not {cfg.fps!r} (check FREEFALL_FPS or the config file)")
+    if not 1 <= cfg.jpeg_quality <= 100:
+        raise ConfigError(
+            f"jpeg_quality must be between 1 and 100, not {cfg.jpeg_quality!r} "
+            "(check FREEFALL_JPEG_QUALITY or the config file)"
+        )
+    if cfg.max_edge < 1:
+        raise ConfigError(
+            f"max_edge must be at least 1, not {cfg.max_edge!r} (check FREEFALL_MAX_EDGE or the config file)"
+        )
+    if cfg.display < 0:
+        raise ConfigError(
+            f"display must be 0 (the display under the cursor) or a display index, not {cfg.display!r} "
+            "(check FREEFALL_DISPLAY or the config file)"
+        )
+    # The change gate compares with both of these, so a negative or NaN value
+    # inverts it instead of changing a number: a NaN threshold never reports a
+    # change (a changed screen is never sent) and a NaN heartbeat never fires
+    # (the model works from a stale view). Zero is a choice: keep every frame.
+    if not (math.isfinite(cfg.change_threshold) and cfg.change_threshold >= 0):
+        raise ConfigError(
+            f"change_threshold must be 0 or more, not {cfg.change_threshold!r} "
+            "(check FREEFALL_CHANGE_THRESHOLD or the config file)"
+        )
+    if not (math.isfinite(cfg.heartbeat_s) and cfg.heartbeat_s >= 0):
+        raise ConfigError(
+            f"heartbeat_s must be 0 or more, not {cfg.heartbeat_s!r} (check FREEFALL_HEARTBEAT_S or the config file)"
+        )
+    # A timeout of zero or less does not mean "no limit", it means "expire at
+    # once": max_seconds ends every task before its first turn, and
+    # app_response_timeout_s stops waiting for the frame the app was asked to
+    # replace, so the next step acts on the old one. risk_timeout_s expiring at
+    # once sends every safety question down the timeout path.
+    if not (math.isfinite(cfg.max_seconds) and cfg.max_seconds > 0):
+        raise ConfigError(
+            f"max_seconds must be greater than 0, not {cfg.max_seconds!r} (check FREEFALL_MAX_SECONDS or the config file)"
+        )
+    if not (math.isfinite(cfg.app_response_timeout_s) and cfg.app_response_timeout_s > 0):
+        raise ConfigError(
+            f"app_response_timeout_s must be greater than 0, not {cfg.app_response_timeout_s!r} "
+            "(check FREEFALL_APP_RESPONSE_TIMEOUT_S or the config file)"
+        )
+    if not (math.isfinite(cfg.risk_timeout_s) and cfg.risk_timeout_s > 0):
+        raise ConfigError(
+            f"risk_timeout_s must be greater than 0, not {cfg.risk_timeout_s!r} "
+            "(check FREEFALL_RISK_TIMEOUT_S or the config file)"
+        )
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(
@@ -625,7 +714,28 @@ def load_config(
     from .safety.egress import keep_local
 
     cfg.kept_local = keep_local(cfg)
+    cfg.reasoning_effort = cfg.reasoning_effort.strip().lower()
+    if cfg.reasoning_effort and cfg.reasoning_effort not in REASONING_EFFORTS:
+        why = (
+            f"reasoning_effort {cfg.reasoning_effort!r} is not one of OpenAI's values "
+            f"({', '.join(REASONING_EFFORTS)}) (check FREEFALL_REASONING_EFFORT or the config file)"
+        )
+        if _effort_goes_to_openai(cfg):
+            raise ConfigError(why)
+        # Other OpenAI-compatible servers have values of their own (Groq
+        # documents `default` for Qwen 3): sent as written, the server decides.
+        print(f"warning: {why}; sending it as written to {cfg.provider}", file=sys.stderr)
     return cfg
+
+
+def _effort_goes_to_openai(cfg: Config) -> bool:
+    """True when reasoning_effort reaches OpenAI itself: the openai provider,
+    or an OpenAI-compatible one whose base URL is OpenAI's."""
+    vendor = split_spec(cfg.provider)[0]
+    if vendor == "openai":
+        return True
+    host = urlsplit(cfg.base_url_unchecked(vendor)).hostname or ""
+    return host == "openai.com" or host.endswith(".openai.com")
 
 
 def split_spec(spec: str) -> tuple[str, str]:

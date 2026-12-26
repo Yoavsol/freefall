@@ -50,6 +50,8 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
+pub mod gpu;
+#[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
@@ -239,6 +241,10 @@ pub fn main() -> i32 {
     }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
+        Err(e) if e == runner::USAGE => {
+            println!("{e}\n{MAX_WIDTH_USAGE}\n{STOP_USAGE}");
+            return 0;
+        }
         Err(e) => {
             eprintln!("{e}");
             if e.starts_with("usage:") || e.contains("\nusage:") {
@@ -406,7 +412,7 @@ mod linux {
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session))
+                    Box::new(portal_dbus::RemoteInput::new(session, target.is_some()))
                 } else {
                     Box::new(input::ElementsOnly)
                 };
